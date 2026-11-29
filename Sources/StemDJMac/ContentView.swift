@@ -115,7 +115,8 @@ struct SongRow: View {
                 ProgressView(value: p).controlSize(.small)
                 Text("分軌中 \(Int(p * 100))%").font(.caption).foregroundStyle(.secondary)
             case .done:
-                Text("\(formatTime(song.duration)) · 分軌 \(formatTime(song.separationSeconds))")
+                Text((song.bpm.map { String(format: "%.0f BPM · ", $0) } ?? "")
+                     + "\(formatTime(song.duration)) · 分軌 \(formatTime(song.separationSeconds))")
                     .font(.caption).foregroundStyle(.secondary)
             case .failed(let m):
                 Text(m).font(.caption).foregroundStyle(.red).lineLimit(2)

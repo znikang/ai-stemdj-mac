@@ -27,8 +27,10 @@ let package = Package(
                 .unsafeFlags(["-w"]),
             ]
         ),
+        // Beat tracker (C++, shared with the Android app) for the BPM display.
+        .target(name: "CBeats", path: "Sources/CBeats", publicHeadersPath: "include"),
         // Separation pipeline, player, export. No UI.
-        .target(name: "StemCore", dependencies: ["CLame"], path: "Sources/StemCore"),
+        .target(name: "StemCore", dependencies: ["CLame", "CBeats"], path: "Sources/StemCore"),
         // The app (SwiftUI). scripts/make_app.sh wraps it into StemDJ.app.
         .executableTarget(
             name: "StemDJMac",
@@ -38,5 +40,6 @@ let package = Package(
         // Command-line separator, used by CI to check the pipeline against PyTorch.
         .executableTarget(name: "stemsep", dependencies: ["StemCore"], path: "Sources/stemsep"),
         .testTarget(name: "StemCoreTests", dependencies: ["StemCore"], path: "Tests/StemCoreTests"),
-    ]
+    ],
+    cxxLanguageStandard: .cxx17
 )

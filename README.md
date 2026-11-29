@@ -44,6 +44,7 @@ System Settings → Privacy & Security → "Open Anyway".
 - `Sources/StemDJMac` — SwiftUI app.
 - `Sources/stemsep` — command-line separator (CI checks it against PyTorch).
 - `Sources/CLame` — LAME 3.100 (LGPL) for MP3.
+- `Sources/CBeats` — beat tracker (C++, same code as the Android app's SYNC) for the BPM shown per song.
 - `scripts/` — checkpoint → Core ML conversion and verification.
 
 ## Develop

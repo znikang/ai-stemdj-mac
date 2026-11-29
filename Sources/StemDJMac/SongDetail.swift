@@ -78,7 +78,8 @@ private struct DoneView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(song.title).font(.title2.bold()).lineLimit(1)
-            Text("長度 \(formatTime(song.duration)) · 分軌花了 \(formatTime(song.separationSeconds))"
+            Text((song.bpm.map { String(format: "%.1f BPM · ", $0) } ?? "")
+                 + "長度 \(formatTime(song.duration)) · 分軌花了 \(formatTime(song.separationSeconds))"
                  + (song.separationSeconds > 0 ? String(format: "（%.1f 倍即時）", song.duration / song.separationSeconds) : ""))
                 .font(.callout).foregroundStyle(.secondary)
         }

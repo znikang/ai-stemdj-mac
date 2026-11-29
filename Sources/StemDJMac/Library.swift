@@ -32,6 +32,8 @@ struct Song: Identifiable, Codable, Equatable {
     var addedAt: Date = Date()
     /// nil = not tried, "pending", "aligned" / "lrclib" / "whisper", "none", "failed: …"
     var lyrics: String?
+    /// Average tempo from the drums stem; nil = not analysed (yet) or no steady beat.
+    var bpm: Double?
 }
 
 /// Songs, the separation queue and where everything lives on disk:
@@ -68,6 +70,7 @@ final class Library: ObservableObject {
         for i in songs.indices where songs[i].lyrics == "pending" { songs[i].lyrics = nil }
         runQueue()
         runLyricsQueue()
+        backfillBpm()
     }
 
     var songsDir: URL { root.appendingPathComponent("songs", isDirectory: true) }
@@ -150,7 +153,7 @@ final class Library: ObservableObject {
             let progress: @Sendable (Double) -> Void = { [weak self] p in
                 Task { @MainActor in self?.update(id) { if $0.status.isBusy { $0.status = .separating(p) } } }
             }
-            let (duration, peaks) = try await Task.detached(priority: .userInitiated) {
+            let (duration, peaks, bpm) = try await Task.detached(priority: .userInitiated) {
                 let audio = try AudioIO.decode(src)
                 let stems = try sep.separate(audio, progress: progress, isCancelled: cancelled)
                 try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -160,7 +163,10 @@ final class Library: ObservableObject {
                 var peaks = stems.map { AudioIO.peaks($0) }
                 peaks.append(AudioIO.peaks(audio))  // last = original mix
                 try JSONEncoder().encode(peaks).write(to: out.appendingPathComponent("peaks.json"))
-                return (Double(audio.count) / AudioIO.sampleRate, peaks)
+                // Tempo from the drums (same tracker as the phone's SYNC).
+                let beats = Beats.track(stems[kStemNames.firstIndex(of: "drums") ?? 0])
+                if let beats { try? JSONEncoder().encode(beats).write(to: out.appendingPathComponent("beats.json")) }
+                return (Double(audio.count) / AudioIO.sampleRate, peaks, beats?.bpm)
             }.value
             _ = peaks
             let secs = Date().timeIntervalSince(t0)
@@ -169,6 +175,7 @@ final class Library: ObservableObject {
                 $0.duration = duration
                 $0.separationSeconds = secs
                 $0.lyrics = nil
+                $0.bpm = bpm
             }
             runLyricsQueue()
         } catch SeparationError.cancelled {
@@ -177,6 +184,22 @@ final class Library: ObservableObject {
             update(id) { $0.status = .failed(error.localizedDescription) }
         }
         cancels.remove(id)
+    }
+
+    // MARK: - BPM for songs separated before the tracker existed
+
+    private func backfillBpm() {
+        let todo = songs.filter { $0.status == .done && $0.bpm == nil
+            && !FileManager.default.fileExists(atPath: dir($0).appendingPathComponent("beats.json").path) }
+        guard !todo.isEmpty else { return }
+        let jobs = todo.map { ($0.id, stemFiles($0)[kStemNames.firstIndex(of: "drums") ?? 0], dir($0)) }
+        Task.detached(priority: .background) { [weak self] in
+            for (id, drums, folder) in jobs {
+                guard let audio = try? AudioIO.decode(drums), let beats = Beats.track(audio) else { continue }
+                try? JSONEncoder().encode(beats).write(to: folder.appendingPathComponent("beats.json"))
+                await MainActor.run { self?.update(id) { $0.bpm = beats.bpm } }
+            }
+        }
     }
 
     // MARK: - lyrics (after separation, one song at a time, never blocks separating)
