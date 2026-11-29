@@ -280,7 +280,7 @@ struct WordFlow: Layout {
 }
 
 /// Chord chart by bars (4 beats a bar, from the drums' beat grid): the bar that
-/// plays now is lit; the lyric lines that start in each row are shown under it.
+/// plays now is lit; intros / interludes / outros get labelled rows.
 private struct ChordPane: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: PlayerModel
@@ -288,7 +288,6 @@ private struct ChordPane: View {
     @State private var chords: SongChords?
     @State private var bars: [ChordBar] = []
     @State private var rows: [ChordRow] = []
-    @State private var lyrics: SongLyricsOut?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -316,13 +315,11 @@ private struct ChordPane: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
         .onAppear(perform: load)
         .onChange(of: song.chords) { _, _ in load() }
-        .onChange(of: song.lyrics) { _, _ in load() }
         .onChange(of: song.id) { _, _ in load() }
     }
 
     private func load() {
         chords = library.chords(song)
-        lyrics = library.lyrics(song)
         if let c = chords, let b = library.beats(song) {
             bars = ChordChart.bars(c.chords, beats: b.beats, downbeat: b.downbeat, duration: song.duration,
                                    singing: { c.singing(from: $0, to: $1) })
@@ -334,7 +331,6 @@ private struct ChordPane: View {
 
     private func rowView(_ row: ChordRow, current: Int) -> some View {
         let idx = row.bars
-        let words = row.vocal ? lyricLines(from: bars[idx.first!].t, to: bars[idx.last!].end) : ""
         return VStack(alignment: .leading, spacing: 3) {
             if let label = row.label {
                 Text(label).font(.caption.bold()).foregroundStyle(.secondary)
@@ -361,31 +357,7 @@ private struct ChordPane: View {
                 }
             }
             .overlay(alignment: .trailing) { Rectangle().fill(Color.secondary.opacity(0.5)).frame(width: 1) }
-            if !words.isEmpty {
-                Text(words).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }
         }
-    }
-
-    /// What is sung within [a, b): the characters whose time falls in it (a line
-    /// sung across two rows is split between them); lines without word timing by
-    /// their start.
-    private func lyricLines(from a: Double, to b: Double) -> String {
-        guard let l = lyrics else { return "" }
-        let a0 = Int(a * 1000), b0 = Int(b * 1000)
-        var parts: [String] = []
-        for ln in l.lines {
-            if ln.words.isEmpty {
-                if ln.t >= a0 && ln.t < b0 { parts.append(ln.text) }
-                continue
-            }
-            let sung = ln.words.filter { $0.t >= a0 && $0.t < b0 }
-            guard !sung.isEmpty else { continue }
-            parts.append(sung.map { w in
-                (w.w.unicodeScalars.first?.value ?? 0) < 0x2E80 ? w.w + " " : w.w
-            }.joined().trimmingCharacters(in: .whitespaces))
-        }
-        return parts.joined(separator: "　")
     }
 
     @ViewBuilder
