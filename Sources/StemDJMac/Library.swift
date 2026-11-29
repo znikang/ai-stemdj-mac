@@ -193,11 +193,15 @@ final class Library: ObservableObject {
             && !FileManager.default.fileExists(atPath: dir($0).appendingPathComponent("beats.json").path) }
         guard !todo.isEmpty else { return }
         let jobs = todo.map { ($0.id, stemFiles($0)[kStemNames.firstIndex(of: "drums") ?? 0], dir($0)) }
-        Task.detached(priority: .background) { [weak self] in
+        // Runs on the main actor; only the analysis goes to a background thread.
+        Task { [weak self] in
             for (id, drums, folder) in jobs {
-                guard let audio = try? AudioIO.decode(drums), let beats = Beats.track(audio) else { continue }
-                try? JSONEncoder().encode(beats).write(to: folder.appendingPathComponent("beats.json"))
-                await MainActor.run { self?.update(id) { $0.bpm = beats.bpm } }
+                let bpm: Double? = await Task.detached(priority: .background) {
+                    guard let audio = try? AudioIO.decode(drums), let beats = Beats.track(audio) else { return nil }
+                    try? JSONEncoder().encode(beats).write(to: folder.appendingPathComponent("beats.json"))
+                    return beats.bpm
+                }.value
+                if let bpm { self?.update(id) { $0.bpm = bpm } }
             }
         }
     }
