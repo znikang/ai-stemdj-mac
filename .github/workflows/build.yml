@@ -1,0 +1,62 @@
+name: Build Mac app
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["scripts/convert_coreml.py", "scripts/export_roformer.py", "scripts/verify_coreml.py", "scripts/stft_ref.py", ".github/workflows/convert-model.yml"]
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Convert BS-RoFormer SW to Core ML"]
+    types: [completed]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app 2>/dev/null || true
+          swift --version
+      - name: Build
+        run: swift build -c release --arch arm64
+      - name: Unit tests (STFT, WAV, MP3)
+        run: swift test
+      - name: Get models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p Models && cd Models
+          if gh release download models -p "*.zip" -p "*.json" --clobber; then
+            unzip -oq StemModel.mlpackage.zip && unzip -oq VerifyModel.mlpackage.zip && mkdir -p fixtures && unzip -oq fixtures.zip -d fixtures
+            echo "HAVE_MODEL=1" >> $GITHUB_ENV
+          else
+            echo "model not converted yet"
+          fi
+          ls -la
+      - name: Pipeline vs PyTorch (Swift STFT + Core ML + iSTFT)
+        if: env.HAVE_MODEL == '1'
+        run: |
+          BIN=$(swift build -c release --arch arm64 --show-bin-path)
+          $BIN/stemsep --model Models/VerifyModel.mlpackage --meta Models/VerifyModel.json --fixtures Models/fixtures --compute cpu
+      - name: Package StemDJ.app
+        if: env.HAVE_MODEL == '1'
+        run: |
+          VERSION="build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})"
+          scripts/make_app.sh Models/StemModel.mlpackage Models/StemModel.json "$GITHUB_RUN_NUMBER" build
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" build/StemDJ.app/Contents/Info.plist
+          codesign --force --deep --sign - build/StemDJ.app
+          cd build && ditto -c -k --keepParent StemDJ.app StemDJ-Mac.zip && ls -lh
+      - name: Publish release "latest"
+        if: env.HAVE_MODEL == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "StemDJ for Mac" --notes "Latest build"
+          gh release edit latest --title "StemDJ for Mac (build ${GITHUB_RUN_NUMBER})" \
+            --notes "build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7}). 下載 StemDJ-Mac.zip，解壓縮後把 StemDJ 拖到「應用程式」。第一次打開：系統設定 → 隱私權與安全性 → 仍要打開。"
+          gh release upload latest build/StemDJ-Mac.zip --clobber
