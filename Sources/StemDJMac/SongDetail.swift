@@ -221,19 +221,33 @@ private struct LyricsPane: View {
         }
     }
 
-    /// Chords of line `i` (from its start to the next line), each on the word it starts on.
-    private func chordsOnWords(_ l: SongLyricsOut, _ i: Int) -> [Int: String] {
-        guard let c = chords else { return [:] }
-        let ln = l.lines[i]
-        let t0 = Double(ln.t) / 1000
-        let t1 = i + 1 < l.lines.count ? Double(l.lines[i + 1].t) / 1000 : .infinity
-        var out: [Int: String] = [:]
-        for ch in c.chords where ch.root >= 0 && ch.t >= t0 - 0.05 && ch.t < t1 - 0.05 {
-            let ms = Int(ch.t * 1000)
-            let w = ln.words.lastIndex { $0.t <= ms + 120 } ?? 0
-            out[w] = out[w].map { $0 + " · " + ch.name } ?? ch.name
+    /// Line `i` as characters with the chords that start on them (pauses get chord cells of their own).
+    private func sheet(_ l: SongLyricsOut, _ i: Int) -> [SheetCell] {
+        guard let c = chords else { return [] }
+        let end = i + 1 < l.lines.count ? l.lines[i + 1].t : Int.max / 2
+        return ChordSheet.cells(words: l.lines[i].words, from: l.lines[i].t, to: end, chords: c.chords)
+    }
+
+    /// Minimum widths (pt, 0 = natural) so a chord name never runs into the next one:
+    /// a character carrying a chord is widened only when the next chord would start
+    /// under its name; pause cells are as wide as their chord name.
+    private func widths(_ cells: [SheetCell], fontSize: CGFloat) -> [CGFloat] {
+        func label(_ name: String) -> CGFloat { CGFloat(name.count) * 8.5 + 10 }
+        func glyph(_ c: SheetCell) -> CGFloat {
+            if c.isGap { return label(c.chord ?? "") }
+            if c.text == " " { return fontSize * 0.3 }
+            return (c.text.unicodeScalars.first?.value ?? 0) < 0x2E80 ? fontSize * 0.6 : fontSize
         }
-        return out
+        let base = cells.map(glyph)
+        var w = cells.map { $0.isGap ? glyph($0) : 0 }
+        for k in cells.indices where !cells[k].isGap {
+            guard let name = cells[k].chord else { continue }
+            var room: CGFloat = 0
+            var m = k
+            repeat { room += base[m]; m += 1 } while m < cells.count && cells[m].chord == nil
+            if m < cells.count && room < label(name) { w[k] = base[k] + label(name) - room }
+        }
+        return w
     }
 
     /// Chord names of a line without word timing, in order.
@@ -281,18 +295,24 @@ private struct LyricsPane: View {
     private func line(_ l: SongLyricsOut, _ i: Int, now: Int, current: Bool) -> some View {
         let ln = l.lines[i]
         if chords != nil && !ln.words.isEmpty {
-            // Chord names above the words they start on (like a guitar songbook).
-            let marks = chordsOnWords(l, i)
-            WordFlow(spacing: 1, lineSpacing: 12) {
-                ForEach(Array(ln.words.enumerated()), id: \.offset) { k, w in
-                    let latin = (w.w.unicodeScalars.first?.value ?? 0) < 0x2E80
+            // Chords float above the characters they start on (like a songbook): the
+            // lyric keeps its own spacing, the chord names don't push it apart.
+            let cells = sheet(l, i)
+            let size: CGFloat = current ? 20 : 13
+            let w = widths(cells, fontSize: size)
+            WordFlow(spacing: 0, lineSpacing: 12) {
+                ForEach(Array(cells.enumerated()), id: \.offset) { k, c in
                     VStack(alignment: .leading, spacing: 3) {
-                        // A gap after each chord name: chords on neighbouring words don't run together ("B E", not "BE").
-                        Text(marks[k] ?? " ").font(.callout.bold()).foregroundStyle(kStemColors[2])
-                            .padding(.trailing, marks[k] == nil ? 0 : 12)
-                        Text(latin ? w.w + " " : w.w)
+                        Text(" ").font(.callout.bold())
+                        Text(c.isGap ? " " : c.text)
                             .font(current ? .title3.bold() : .body)
-                            .foregroundStyle(current ? (now >= w.t + w.d / 2 ? kStemColors[3] : .primary) : .secondary)
+                            .foregroundStyle(current ? (now >= c.t + c.d / 2 ? kStemColors[3] : .primary) : .secondary)
+                    }
+                    .frame(minWidth: w[k], alignment: .leading)
+                    .overlay(alignment: .topLeading) {
+                        if let ch = c.chord {
+                            Text(ch).font(.callout.bold()).foregroundStyle(kStemColors[2]).fixedSize()
+                        }
                     }
                 }
             }

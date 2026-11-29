@@ -100,3 +100,43 @@ final class ChordsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(agree, 103)
     }
 }
+
+final class ChordSheetTests: XCTestCase {
+    private func chord(_ ms: Int, _ name: String) -> ChordSegment {
+        ChordSegment(t: Double(ms) / 1000, d: 0.5, root: 0, quality: "maj", name: name)
+    }
+
+    private func show(_ cells: [SheetCell]) -> String {
+        cells.map { $0.isGap ? "[\($0.chord ?? "")]" : $0.text + ($0.chord.map { "(\($0))" } ?? "") }.joined(separator: " ")
+    }
+
+    func testChordsOnCharactersAndInPauses() {
+        // The line from the screenshot: chords on characters inside words, an
+        // interlude after れ gets its own cells instead of piling onto れ.
+        let words = [LyricWord(t: 1000, d: 400, w: "君"), LyricWord(t: 1400, d: 300, w: "が"),
+                     LyricWord(t: 1700, d: 1500, w: "前に付き合っ"), LyricWord(t: 3200, d: 600, w: "てい"),
+                     LyricWord(t: 3800, d: 1200, w: "た人のこと"), LyricWord(t: 5000, d: 400, w: "僕"),
+                     LyricWord(t: 5400, d: 1500, w: "に打ち明けてく"), LyricWord(t: 6900, d: 300, w: "れ"),
+                     LyricWord(t: 12000, d: 900, w: "たとき")]
+        let chords = [chord(950, "G#m"), chord(1450, "B"), chord(2600, "F#"), chord(4500, "F#m7"), chord(6100, "E"),
+                      chord(7300, "C#m7"), chord(8100, "F#"), chord(9000, "G#m7"), chord(9900, "E"), chord(10700, "F#"),
+                      chord(11500, "B"), chord(12100, "B7")]
+        let cells = ChordSheet.cells(words: words, from: 1000, to: 14000, chords: chords)
+        XCTAssertEqual(show(cells),
+                       "君(G#m) が(B) 前 に 付 き 合(F#) っ て い た 人 の こ(F#m7) と 僕 に 打 ち 明(E) け て く れ(C#m7) [F#] [G#m7] [E] [F#] [B] た(B7) と き")
+        XCTAssertEqual(cells.filter { !$0.isGap }.map(\.text).joined(), "君が前に付き合っていた人のこと僕に打ち明けてくれたとき")
+    }
+
+    func testTwoChordsOnOneCharacterMoveOn() {
+        let words = [LyricWord(t: 0, d: 2000, w: "あい")]
+        let cells = ChordSheet.cells(words: words, from: 0, to: 3000, chords: [chord(0, "C"), chord(300, "G")])
+        XCTAssertEqual(show(cells), "あ(C) い(G)")
+    }
+
+    func testLatinKeepsSpaces() {
+        let words = [LyricWord(t: 0, d: 500, w: "let"), LyricWord(t: 500, d: 500, w: "it"), LyricWord(t: 1000, d: 500, w: "be")]
+        let cells = ChordSheet.cells(words: words, from: 0, to: 2000, chords: [chord(0, "C"), chord(1000, "G")])
+        XCTAssertEqual(cells.filter { !$0.isGap }.map(\.text).joined(), "let it be")
+        XCTAssertEqual(cells.first { $0.text == "b" }?.chord, "G")
+    }
+}

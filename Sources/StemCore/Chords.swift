@@ -251,3 +251,85 @@ public final class ChordRecognizer: @unchecked Sendable {  // MLModel prediction
         return SongChords(key: k, chords: chords)
     }
 }
+
+/// One cell of a lyric line shown with chords above it: a sung character (with
+/// the chord that starts on it, if any), or a pause in the singing carrying a chord.
+public struct SheetCell: Equatable, Sendable {
+    public var text: String    // "" for a pause
+    public var t: Int          // ms the character starts (pause: the chord's time)
+    public var d: Int          // ms
+    public var chord: String?
+    public var isGap: Bool { text.isEmpty }
+    public init(text: String, t: Int, d: Int, chord: String? = nil) {
+        self.text = text
+        self.t = t
+        self.d = d
+        self.chord = chord
+    }
+}
+
+public enum ChordSheet {
+    /// A pause in the singing at least this long gets its own chord cells.
+    static let pause = 1500
+
+    /// The line's words split into characters (timing spread over each word), each
+    /// chord on the character it starts on. One chord per character: a second one
+    /// moves to the next free character. Chords in a pause (an interlude) get cells
+    /// of their own there, instead of piling onto one character.
+    public static func cells(words: [LyricWord], from lineStart: Int, to lineEnd: Int, chords: [ChordSegment]) -> [SheetCell] {
+        var chars: [SheetCell] = []
+        for (k, w) in words.enumerated() {
+            let cs = w.w.map(String.init)
+            guard !cs.isEmpty else { continue }
+            let step = max(1, w.d / cs.count)
+            for (j, c) in cs.enumerated() { chars.append(SheetCell(text: c, t: w.t + j * step, d: step)) }
+            let latin = (w.w.unicodeScalars.first?.value ?? 0) < 0x2E80
+            if latin && k < words.count - 1 {
+                chars.append(SheetCell(text: " ", t: w.t + w.d, d: max(0, words[k + 1].t - w.t - w.d)))
+            }
+        }
+        guard !chars.isEmpty else { return [] }
+        var gaps: [Int: [SheetCell]] = [:]  // after character k (-1 = before the first)
+
+        func put(_ name: String, _ ms: Int, from k: Int) {
+            // the first free (non-space) character from k on, if it is still near in time
+            var j = k
+            while j < chars.count && (chars[j].chord != nil || chars[j].text == " ") { j += 1 }
+            if j < chars.count && chars[j].t - ms < pause {
+                chars[j].chord = name
+            } else {
+                gaps[k, default: []].append(SheetCell(text: "", t: ms, d: 0, chord: name))
+            }
+        }
+
+        let inLine = chords.filter { $0.root >= 0 }
+            .map { (ms: Int(($0.t * 1000).rounded()), name: $0.name) }
+            .filter { $0.ms >= lineStart - 50 && $0.ms < lineEnd - 50 }
+        for c in inLine {
+            // a chord lands a hair before its syllable: 150 ms of slack
+            guard let k = chars.lastIndex(where: { $0.t <= c.ms + 150 }) else {
+                if chars[0].t - c.ms > pause / 2 {
+                    gaps[-1, default: []].append(SheetCell(text: "", t: c.ms, d: 0, chord: c.name))
+                } else {
+                    put(c.name, c.ms, from: 0)
+                }
+                continue
+            }
+            let end = chars[k].t + chars[k].d
+            let next = k + 1 < chars.count ? chars[k + 1].t : lineEnd
+            if next - end >= pause && c.ms > end + 300 {
+                gaps[k, default: []].append(SheetCell(text: "", t: c.ms, d: 0, chord: c.name))  // in the pause
+            } else if chars[k].chord == nil && chars[k].text != " " {
+                chars[k].chord = c.name
+            } else {
+                put(c.name, c.ms, from: k + 1)
+            }
+        }
+        var out = gaps[-1] ?? []
+        for (k, c) in chars.enumerated() {
+            out.append(c)
+            out += gaps[k] ?? []
+        }
+        return out
+    }
+}
