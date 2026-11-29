@@ -185,7 +185,6 @@ private struct LyricsPane: View {
                     Button(lyrics == nil ? "找歌詞" : "重新對時間") { library.redoLyrics(song) }
                 }
             }
-            if let c = chords, !c.chords.isEmpty { ChordStrip(chords: c, now: player.position) }
             if let l = lyrics, !l.lines.isEmpty {
                 let ms = Int(player.position * 1000)
                 let cur = l.lines.lastIndex(where: { $0.t <= ms })
@@ -312,26 +311,6 @@ private struct LyricsPane: View {
                 .font(current ? .title3.bold() : .body)
                 .foregroundStyle(current ? .primary : .secondary)
         }
-    }
-}
-
-/// Now / next chords, with the key.
-private struct ChordStrip: View {
-    let chords: SongChords
-    let now: Double
-
-    var body: some View {
-        let cur = chords.index(at: now)
-        let next = chords.chords.indices.filter { $0 > (cur ?? -1) && chords.chords[$0].root >= 0 }.prefix(4)
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(cur.map { chords.chords[$0].name } ?? "").font(.title.bold()).foregroundStyle(kStemColors[2])
-                .frame(minWidth: 70, alignment: .leading)
-            ForEach(Array(next), id: \.self) { i in
-                Text(chords.chords[i].name).font(.title3).foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        .accessibilityLabel("和弦")
     }
 }
 
