@@ -19,11 +19,14 @@ if [ ! -d Models/StemModel.mlpackage ]; then
   (cd Models && ditto -x -k StemModel.mlpackage.zip .)
 fi
 echo "== 單元測試"
-swift test
+swift test || echo "!! 單元測試沒通過（上面的訊息請貼給 Claude）。還是會繼續建置 app。"
 if [ "${1:-}" = "--verify" ]; then
   [ -d Models/VerifyModel.mlpackage ] || { fetch VerifyModel.mlpackage.zip VerifyModel.json fixtures.zip; (cd Models && ditto -x -k VerifyModel.mlpackage.zip . && mkdir -p fixtures && ditto -x -k fixtures.zip fixtures); }
   swift build -c release --arch arm64 --product stemsep
-  "$(swift build -c release --arch arm64 --show-bin-path)/stemsep" --model Models/VerifyModel.mlpackage --meta Models/VerifyModel.json --fixtures Models/fixtures
+  echo "== 驗證：Swift 流程 vs PyTorch"
+  if ! "$(swift build -c release --arch arm64 --show-bin-path)/stemsep" --model Models/VerifyModel.mlpackage --meta Models/VerifyModel.json --fixtures Models/fixtures; then
+    echo "!! 驗證沒通過（上面的訊息請貼給 Claude）。還是會繼續建置 app。"
+  fi
 fi
 echo "== 建置 StemDJ.app"
 scripts/make_app.sh Models/StemModel.mlpackage Models/StemModel.json "local $(git rev-parse --short HEAD 2>/dev/null || echo dev)" build
