@@ -14,13 +14,23 @@ struct StemDJMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("StemDJ") {
+        WindowGroup("StemDJ", id: "main") {
             ContentView()
                 .environmentObject(library)
                 .environmentObject(player)
                 .environmentObject(remote)
                 .frame(minWidth: 980, minHeight: 620)
-                .onAppear { remote.attach(library) }
+                .onAppear {
+                    remote.attach(library)
+                    NSApplication.shared.setActivationPolicy(.regular)
+                }
+                .onDisappear {
+                    // Window closed: keep running in the menu bar (phone link and
+                    // the queue go on), without a Dock icon.
+                    if UserDefaults.standard.object(forKey: "menuBarOnly") as? Bool ?? true {
+                        NSApplication.shared.setActivationPolicy(.accessory)
+                    }
+                }
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -31,6 +41,15 @@ struct StemDJMacApp: App {
         Settings {
             SettingsView().environmentObject(library)
         }
+        MenuBarExtra {
+            MenuBarPanel()
+                .environmentObject(library)
+                .environmentObject(remote)
+                .onAppear { remote.attach(library) }
+        } label: {
+            Image(systemName: library.songs.contains(where: { $0.status.isBusy }) ? "waveform.circle.fill" : "waveform")
+        }
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -50,6 +69,7 @@ let kStemColors: [Color] = [
 struct SettingsView: View {
     @EnvironmentObject var library: Library
     @AppStorage("geniusToken") private var geniusToken = ""
+    @AppStorage("menuBarOnly") private var menuBarOnly = true
     var body: some View {
         Form {
             Picker("執行裝置", selection: $library.computeUnits) {
@@ -58,6 +78,10 @@ struct SettingsView: View {
                 Text("只用 CPU（最慢）").tag("cpu")
             }
             Text("下一首開始分軌時生效。")
+                .font(.caption).foregroundStyle(.secondary)
+            Divider()
+            Toggle("關掉視窗後縮到右上角選單列（不佔 Dock）", isOn: $menuBarOnly)
+            Text("手機連線和分軌排隊會繼續跑；按右上角的波形圖示打開。")
                 .font(.caption).foregroundStyle(.secondary)
             Divider()
             Toggle("分完自動做逐字歌詞（Whisper）", isOn: $library.lyricsEnabled)
@@ -72,5 +96,68 @@ struct SettingsView: View {
         }
         .padding(20)
         .frame(width: 460)
+    }
+}
+
+/// The menu bar (top right) panel: what is being split, the phone link, open / quit.
+struct MenuBarPanel: View {
+    @EnvironmentObject var library: Library
+    @EnvironmentObject var remote: RemoteServer
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("StemDJ").font(.headline)
+            let busy = library.songs.first { $0.status.isBusy }
+            let queued = library.songs.filter { $0.status == .queued }.count
+            if let s = busy, case .separating(let p) = s.status {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("分軌中：\(s.title)").lineLimit(1)
+                    ProgressView(value: p)
+                    if queued > 0 { Text("後面還有 \(queued) 首").font(.caption).foregroundStyle(.secondary) }
+                }
+            } else if queued > 0 {
+                Text("排隊中 \(queued) 首").foregroundStyle(.secondary)
+            } else {
+                Text("沒有在分軌").foregroundStyle(.secondary)
+            }
+            if let e = library.lyricsStatus.first, let s = library.songs.first(where: { $0.id == e.key }) {
+                Text("歌詞：\(s.title) — \(e.value)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            if !library.modelStatus.isEmpty {
+                Text(library.modelStatus).font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("手機連線：\(remote.status)").font(.callout)
+                Text("配對碼 \(remote.pairingCode) · 已配對 \(remote.devices.count) 台")
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Divider()
+            HStack {
+                Button("打開 StemDJ") { show() }
+                Button("加入歌曲…") {
+                    show()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        NotificationCenter.default.post(name: .addSongs, object: nil)
+                    }
+                }
+                Spacer()
+                Button("結束") { NSApplication.shared.terminate(nil) }
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+    }
+
+    private func show() {
+        NSApplication.shared.setActivationPolicy(.regular)
+        // Bring back the existing window if there is one, else open a new one.
+        if let w = NSApplication.shared.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true && $0.canBecomeMain }) {
+            w.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "main")
+        }
+        NSApplication.shared.activate(ignoringOtherApps: true)
     }
 }
