@@ -21,7 +21,10 @@ fi
 echo "== 單元測試"
 swift test || echo "!! 單元測試沒通過（上面的訊息請貼給 Claude）。還是會繼續建置 app。"
 if [ "${1:-}" = "--verify" ]; then
+  [ -d Models/verify.mlpackage ] && [ ! -d Models/VerifyModel.mlpackage ] && mv Models/verify.mlpackage Models/VerifyModel.mlpackage
   [ -d Models/VerifyModel.mlpackage ] || { fetch VerifyModel.mlpackage.zip VerifyModel.json fixtures.zip; (cd Models && ditto -x -k VerifyModel.mlpackage.zip . && mkdir -p fixtures && ditto -x -k fixtures.zip fixtures); }
+  # the first published zip holds "verify.mlpackage"
+  [ -d Models/verify.mlpackage ] && [ ! -d Models/VerifyModel.mlpackage ] && mv Models/verify.mlpackage Models/VerifyModel.mlpackage
   swift build -c release --arch arm64 --product stemsep
   echo "== 驗證：Swift 流程 vs PyTorch"
   if ! "$(swift build -c release --arch arm64 --show-bin-path)/stemsep" --model Models/VerifyModel.mlpackage --meta Models/VerifyModel.json --fixtures Models/fixtures; then

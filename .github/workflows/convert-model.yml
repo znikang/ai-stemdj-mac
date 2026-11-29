@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [".github/workflows/convert-model.yml", "scripts/**"]
+    paths: [".github/workflows/convert-model.yml", "scripts/convert_coreml.py", "scripts/export_roformer.py", "scripts/verify_coreml.py", "scripts/stft_ref.py"]
 
 permissions:
   contents: write
@@ -49,7 +49,8 @@ jobs:
       - name: Package
         run: |
           cd /tmp/out && ditto -c -k --keepParent StemModel.mlpackage StemModel.mlpackage.zip
-          cd /tmp/verify.mlpackage/.. && ditto -c -k --keepParent verify.mlpackage /tmp/out/VerifyModel.mlpackage.zip
+          mv /tmp/verify.mlpackage /tmp/VerifyModel.mlpackage
+          cd /tmp && ditto -c -k --keepParent VerifyModel.mlpackage /tmp/out/VerifyModel.mlpackage.zip
           cp /tmp/verify.json /tmp/out/VerifyModel.json
           cd /tmp/fixtures && zip -q /tmp/out/fixtures.zip *
           ls -lh /tmp/out
