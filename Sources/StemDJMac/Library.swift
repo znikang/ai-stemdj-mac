@@ -334,9 +334,9 @@ final class Library: ObservableObject {
                     }
                 }
                 guard let mix else { throw SeparationError.badModel("找不到分好的軌") }
-                let beats = (try? Data(contentsOf: folder.appendingPathComponent("beats.json")))
-                    .flatMap { try? JSONDecoder().decode(BeatInfo.self, from: $0) }?.beats
-                var r = try model.recognize(mix, beats: beats)
+                let grid = (try? Data(contentsOf: folder.appendingPathComponent("beats.json")))
+                    .flatMap { try? JSONDecoder().decode(BeatInfo.self, from: $0) }
+                var r = try model.recognize(mix, beats: grid?.beats, downbeat: grid?.downbeat ?? 0)
                 // where there is singing (intros / interludes / outros in the chart)
                 if FileManager.default.fileExists(atPath: vocalsFile.path), let v = try? AudioIO.decode(vocalsFile) {
                     r.vocalHop = 0.1

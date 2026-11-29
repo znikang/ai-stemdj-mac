@@ -72,6 +72,22 @@ final class ChordsTests: XCTestCase {
         XCTAssertEqual(ChordRecognizer.simplify([(t: 0, d: 3, c: fs), (t: 3, d: 2.7, c: fsm7)], minDur: 0.6).map(\.c), [fs, fsm7])
     }
 
+    func testSimplifySameNotes() {
+        // the bar from the screenshot: A, a short F#m7 (same A C# E), then E
+        let a = 9 * 14 + 1, fsm7 = 6 * 14 + 6, e = 4 * 14 + 1
+        let raw = [(t: 0.0, d: 1.56, c: a), (t: 1.56, d: 0.77, c: fsm7), (t: 2.33, d: 3.5, c: e)]
+        XCTAssertEqual(ChordRecognizer.simplify(raw, minDur: 0.58, shareDur: 0.97).map(\.c), [a, e])
+        // a long F#m7 after A is a real change: kept
+        let long = [(t: 0.0, d: 1.56, c: a), (t: 1.56, d: 3.1, c: fsm7)]
+        XCTAssertEqual(ChordRecognizer.simplify(long, minDur: 0.58, shareDur: 0.97).map(\.c), [a, fsm7])
+    }
+
+    func testHalfBars() {
+        let beats = stride(from: 0.0, to: 8.0, by: 0.5).map { $0 }  // 16 beats
+        XCTAssertEqual(ChordRecognizer.halfBars(beats, downbeat: 1), [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5])
+        XCTAssertEqual(ChordRecognizer.halfBars(beats, downbeat: 0).count, 8)
+    }
+
     func testWithoutBeats() {
         let lp = logp([(0, 3, 1), (3, 6, 5 * 14 + 1)], frames: 64)
         let s = ChordRecognizer.segments(lp, beats: nil, duration: 6)

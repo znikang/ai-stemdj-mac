@@ -92,20 +92,24 @@ public final class ChordRecognizer: @unchecked Sendable {  // MLModel prediction
         return on
     }
 
-    /// Chords of `audio` (the harmonic stems mixed: no vocals, no drums), one per beat when `beats` is given.
-    public func recognize(_ audio: StereoAudio, beats: [Double]?) throws -> SongChords {
+    /// Chords of `audio` (the harmonic stems mixed: no vocals, no drums): one per
+    /// half bar (2 beats, from the downbeat) when the beat grid is given.
+    public func recognize(_ audio: StereoAudio, beats: [Double]?, downbeat: Int = 0) throws -> SongChords {
         let n = audio.count
         var mono = [Float](repeating: 0, count: n)
         for i in 0..<n { mono[i] = 0.5 * (audio.left[i] + audio.right[i]) }
         let logp = try frameLogProbs(mono, sampleRate: AudioIO.sampleRate)
-        let raw = Self.segments(logp, beats: beats, duration: Double(n) / AudioIO.sampleRate)
-        // A chord shorter than 1½ beats (≈ 0.6 s without beats) is a flicker.
-        var minDur = 0.6
+        let cells = beats.map { Self.halfBars($0, downbeat: downbeat) }
+        let raw = Self.segments(logp, beats: cells, duration: Double(n) / AudioIO.sampleRate)
+        // A chord shorter than 1½ beats (≈ 0.6 s without beats) is a flicker; one
+        // up to a half bar long that shares 3 notes with its neighbour (A / F#m7)
+        // is the same harmony heard two ways.
+        var beat = 0.4
         if let b = beats, b.count >= 8 {
             let gaps = zip(b.dropFirst(), b).map { $0 - $1 }.sorted()
-            minDur = max(0.3, min(1.2, 1.5 * gaps[gaps.count / 2]))
+            beat = max(0.2, min(0.8, gaps[gaps.count / 2]))
         }
-        return Self.named(Self.simplify(raw, minDur: minDur))
+        return Self.named(Self.simplify(raw, minDur: 1.5 * beat, shareDur: 2.5 * beat))
     }
 
     /// log-softmax per frame, frames x 170.
@@ -224,9 +228,15 @@ public final class ChordRecognizer: @unchecked Sendable {  // MLModel prediction
     /// Fewer, steadier chords: a quick change of quality on the same root
     /// (G#m → G#m7 → G#m, B → B7 for a beat) becomes one chord (the quality heard
     /// longest), and any chord shorter than `minDur` joins the chord before it.
-    public static func simplify(_ input: [(t: Double, d: Double, c: Int)], minDur: Double) -> [(t: Double, d: Double, c: Int)] {
+    public static func simplify(_ input: [(t: Double, d: Double, c: Int)], minDur: Double,
+                                shareDur: Double = 0) -> [(t: Double, d: Double, c: Int)] {
         var s = input
         func root(_ c: Int) -> Int { label(c).root }
+        func notes(_ c: Int) -> Set<Int> {
+            let (r, q) = label(c)
+            guard r >= 0, let iv = tones[q] else { return [] }
+            return Set(iv.map { (r + $0) % 12 })
+        }
         var changed = true
         while changed {
             changed = false
@@ -235,6 +245,19 @@ public final class ChordRecognizer: @unchecked Sendable {  // MLModel prediction
             while i < s.count {
                 let a = s[i - 1], b = s[i]
                 if root(a.c) >= 0 && root(a.c) == root(b.c) && min(a.d, b.d) < 1.0 {
+                    s[i - 1] = (a.t, b.t + b.d - a.t, a.d >= b.d ? a.c : b.c)
+                    s.remove(at: i)
+                    changed = true
+                } else {
+                    i += 1
+                }
+            }
+            // nearly the same notes (A / F#m7, C / Am7), the short one up to a half bar: the longer one
+            i = 1
+            while shareDur > 0 && i < s.count {
+                let a = s[i - 1], b = s[i]
+                if root(a.c) >= 0 && root(b.c) >= 0 && min(a.d, b.d) <= shareDur
+                    && notes(a.c).intersection(notes(b.c)).count >= 3 {
                     s[i - 1] = (a.t, b.t + b.d - a.t, a.d >= b.d ? a.c : b.c)
                     s.remove(at: i)
                     changed = true
@@ -262,6 +285,13 @@ public final class ChordRecognizer: @unchecked Sendable {  // MLModel prediction
             if let last = out.last, last.c == x.c { out[out.count - 1].d = x.t + x.d - last.t } else { out.append(x) }
         }
         return out
+    }
+
+    /// Every other beat from the downbeat: half-bar cells for 4/4.
+    public static func halfBars(_ beats: [Double], downbeat: Int) -> [Double] {
+        guard beats.count >= 8 else { return beats }
+        let start = ((downbeat % 2) + 2) % 2
+        return stride(from: start, to: beats.count, by: 2).map { beats[$0] }
     }
 
     static func argmax(_ v: [Float]) -> Int {
