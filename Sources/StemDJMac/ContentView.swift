@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var selection: String?
     @State private var importing = false
     @State private var dropTarget = false
+    @State private var showRemote = false
 
     var body: some View {
         NavigationSplitView {
@@ -17,6 +18,9 @@ struct ContentView: View {
                 .toolbar {
                     ToolbarItem {
                         Button { importing = true } label: { Label("加入歌曲", systemImage: "plus") }
+                    }
+                    ToolbarItem {
+                        Button { showRemote = true } label: { Label("手機連線", systemImage: "iphone.radiowaves.left.and.right") }
                     }
                 }
         } detail: {
@@ -41,6 +45,7 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .addSongs)) { _ in importing = true }
+        .sheet(isPresented: $showRemote) { RemotePanel() }
         .onChange(of: selection) { _, _ in player.close() }
     }
 

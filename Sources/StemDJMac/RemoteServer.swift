@@ -1,0 +1,260 @@
+import Foundation
+import Network
+import StemCore
+
+/// Lets the Android app use this Mac as its separator, on the same Wi‑Fi.
+///
+/// Bonjour service `_stemdj._tcp`, plain HTTP/1.1 (one request per connection):
+///   GET  /info                         -> {"name","app","stems"}
+///   POST /pair  {"code","device"}      -> {"token","name"}     (code shown in the app)
+///   POST /jobs?name=<file name>        body = audio file  -> {"id"}
+///   GET  /jobs/<id>                    -> {"status","progress","error","stems"}
+///   GET  /jobs/<id>/stems/<stem>       -> 16-bit stereo WAV
+///   GET  /jobs/<id>/lyrics             -> lyrics JSON (404 until there are any)
+/// Everything except /info and /pair needs `Authorization: Bearer <token>`.
+@MainActor
+final class RemoteServer: ObservableObject {
+    @Published private(set) var pairingCode = RemoteServer.newCode()
+    @Published private(set) var status = "啟動中…"
+    @Published private(set) var port: UInt16 = 0
+    @Published private(set) var devices: [String: String] = [:]  // token -> device name
+
+    private var listener: NWListener?
+    private weak var library: Library?
+    private let tokensKey = "remoteTokens"
+    let name = Host.current().localizedName ?? "Mac"
+
+    init() {
+        devices = (UserDefaults.standard.dictionary(forKey: tokensKey) as? [String: String]) ?? [:]
+    }
+
+    func attach(_ library: Library) {
+        guard self.library == nil else { return }
+        self.library = library
+        start()
+    }
+
+    func newPairingCode() { pairingCode = Self.newCode() }
+
+    func forget(_ token: String) {
+        devices[token] = nil
+        UserDefaults.standard.set(devices, forKey: tokensKey)
+    }
+
+    static func newCode() -> String { String(format: "%04d", Int.random(in: 0...9999)) }
+
+    // MARK: - listener
+
+    private func start() {
+        do {
+            let params = NWParameters.tcp
+            let l = try NWListener(using: params)
+            l.service = NWListener.Service(name: name, type: "_stemdj._tcp")
+            l.stateUpdateHandler = { [weak self] state in
+                Task { @MainActor in self?.listenerState(state) }
+            }
+            l.newConnectionHandler = { [weak self] conn in
+                Task { @MainActor in self?.accept(conn) }
+            }
+            l.start(queue: .main)
+            listener = l
+        } catch {
+            status = "無法開始連線服務：\(error.localizedDescription)"
+        }
+    }
+
+    private func listenerState(_ state: NWListener.State) {
+        switch state {
+        case .ready:
+            port = listener?.port?.rawValue ?? 0
+            status = "等待手機連線（同一個 Wi‑Fi）"
+        case .failed(let e):
+            status = "連線服務停止：\(e.localizedDescription)，3 秒後重試"
+            listener?.cancel()
+            listener = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.start() }
+        default:
+            break
+        }
+    }
+
+    private func accept(_ conn: NWConnection) {
+        let c = HTTPConnection(conn) { [weak self] req, reply in
+            Task { @MainActor in
+                guard let self else { return reply(.json(503, ["error": "server gone"])) }
+                reply(self.handle(req))
+            }
+        }
+        c.start()
+    }
+
+    // MARK: - routes
+
+    private func handle(_ r: HTTPRequest) -> HTTPResponse {
+        let parts = r.path.split(separator: "/").map(String.init)
+        if r.method == "GET" && parts == ["info"] {
+            return .json(200, ["name": name, "app": "StemDJ", "stems": kStemNames, "model": "BS-RoFormer SW"])
+        }
+        if r.method == "POST" && parts == ["pair"] {
+            let body = (try? JSONSerialization.jsonObject(with: r.body)) as? [String: Any] ?? [:]
+            guard let code = body["code"] as? String, code == pairingCode else {
+                return .json(403, ["error": "配對碼不對"])
+            }
+            let token = UUID().uuidString
+            devices[token] = (body["device"] as? String) ?? "Android"
+            UserDefaults.standard.set(devices, forKey: tokensKey)
+            pairingCode = Self.newCode()
+            return .json(200, ["token": token, "name": name])
+        }
+        guard let auth = r.headers["authorization"], auth.hasPrefix("Bearer "),
+              devices[String(auth.dropFirst(7))] != nil else {
+            return .json(401, ["error": "沒有配對"])
+        }
+        guard let library else { return .json(503, ["error": "not ready"]) }
+
+        if r.method == "POST" && parts == ["jobs"] {
+            guard !r.body.isEmpty else { return .json(400, ["error": "沒有收到檔案"]) }
+            let fileName = sanitize(r.query["name"] ?? "song.mp3")
+            let dir = library.root.appendingPathComponent("incoming/\(UUID().uuidString.prefix(8))", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let url = dir.appendingPathComponent(fileName)
+                try r.body.write(to: url)
+                guard let id = Library.fileID(url) else { return .json(500, ["error": "讀不了檔案"]) }
+                library.add([url])
+                return .json(200, ["id": id])
+            } catch {
+                return .json(500, ["error": error.localizedDescription])
+            }
+        }
+        if r.method == "GET", parts.count >= 2, parts[0] == "jobs" {
+            guard let song = library.songs.first(where: { $0.id == parts[1] }) else {
+                return .json(404, ["error": "沒有這首"])
+            }
+            if parts.count == 2 {
+                var o: [String: Any] = ["id": song.id, "title": song.title]
+                switch song.status {
+                case .queued: o["status"] = "queued"; o["progress"] = 0
+                case .separating(let p): o["status"] = "separating"; o["progress"] = p
+                case .done: o["status"] = "done"; o["progress"] = 1; o["stems"] = kStemNames
+                    o["seconds"] = song.separationSeconds
+                case .failed(let m): o["status"] = "failed"; o["error"] = m
+                }
+                return .json(200, o)
+            }
+            if parts.count == 4, parts[2] == "stems", let i = kStemNames.firstIndex(of: parts[3]) {
+                guard song.status == .done else { return .json(409, ["error": "還沒分完"]) }
+                let url = library.stemFiles(song)[i]
+                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                    return .json(404, ["error": "找不到分軌檔"])
+                }
+                return HTTPResponse(status: 200, contentType: "audio/wav", body: data)
+            }
+            if parts.count == 3, parts[2] == "lyrics" {
+                let url = library.dir(song).appendingPathComponent("lyrics.json")
+                guard let data = try? Data(contentsOf: url) else { return .json(404, ["error": "沒有歌詞"]) }
+                return HTTPResponse(status: 200, contentType: "application/json", body: data)
+            }
+        }
+        return .json(404, ["error": "unknown path"])
+    }
+
+    private func sanitize(_ s: String) -> String {
+        let bad = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
+        let clean = String(s.unicodeScalars.map { bad.contains($0) ? "_" : Character($0) })
+        return clean.isEmpty || clean.hasPrefix(".") ? "song.mp3" : String(clean.prefix(120))
+    }
+}
+
+// MARK: - minimal HTTP/1.1 over NWConnection
+
+struct HTTPRequest {
+    var method = ""
+    var path = ""
+    var query: [String: String] = [:]
+    var headers: [String: String] = [:]  // lower-cased names
+    var body = Data()
+}
+
+struct HTTPResponse {
+    var status: Int
+    var contentType: String
+    var body: Data
+
+    static func json(_ status: Int, _ obj: [String: Any]) -> HTTPResponse {
+        let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
+        return HTTPResponse(status: status, contentType: "application/json; charset=utf-8", body: data)
+    }
+}
+
+/// One request per connection (`Connection: close`), bodies up to 500 MB.
+final class HTTPConnection: @unchecked Sendable {
+    private let conn: NWConnection
+    private let handler: (HTTPRequest, @escaping (HTTPResponse) -> Void) -> Void
+    private var buffer = Data()
+    private var request: HTTPRequest?
+    private var bodyLength = 0
+    private static let maxBody = 500 << 20
+
+    init(_ conn: NWConnection, handler: @escaping (HTTPRequest, @escaping (HTTPResponse) -> Void) -> Void) {
+        self.conn = conn
+        self.handler = handler
+    }
+
+    func start() {
+        conn.start(queue: .main)
+        receive()
+    }
+
+    private func receive() {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [self] data, _, done, error in
+            if let data { buffer.append(data) }
+            if error != nil { conn.cancel(); return }
+            if request == nil, let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                guard let head = String(data: buffer[..<end.lowerBound], encoding: .utf8), let r = parseHead(head) else {
+                    return send(.json(400, ["error": "bad request"]))
+                }
+                request = r
+                bodyLength = Int(r.headers["content-length"] ?? "0") ?? 0
+                if bodyLength > Self.maxBody { return send(.json(413, ["error": "檔案太大"])) }
+                buffer.removeSubrange(..<end.upperBound)
+            }
+            if var r = request, buffer.count >= bodyLength {
+                r.body = buffer.prefix(bodyLength)
+                request = nil
+                handler(r) { [self] resp in send(resp) }
+                return
+            }
+            if done { conn.cancel(); return }
+            receive()
+        }
+    }
+
+    private func parseHead(_ head: String) -> HTTPRequest? {
+        let lines = head.components(separatedBy: "\r\n")
+        let first = lines.first?.split(separator: " ") ?? []
+        guard first.count >= 2 else { return nil }
+        var r = HTTPRequest()
+        r.method = String(first[0])
+        let target = String(first[1])
+        let comps = URLComponents(string: "http://x" + target)
+        r.path = comps?.path ?? target
+        for item in comps?.queryItems ?? [] { r.query[item.name] = item.value ?? "" }
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            r.headers[line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()] =
+                line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        return r
+    }
+
+    private func send(_ resp: HTTPResponse) {
+        let reason = [200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+                      409: "Conflict", 413: "Payload Too Large", 500: "Internal Server Error", 503: "Service Unavailable"][resp.status] ?? "OK"
+        var head = "HTTP/1.1 \(resp.status) \(reason)\r\n"
+        head += "Content-Type: \(resp.contentType)\r\nContent-Length: \(resp.body.count)\r\nConnection: close\r\n\r\n"
+        var out = Data(head.utf8)
+        out.append(resp.body)
+        conn.send(content: out, completion: .contentProcessed { [conn] _ in conn.cancel() })
+    }
+}

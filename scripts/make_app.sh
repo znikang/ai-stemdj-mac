@@ -27,6 +27,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>讓同一個 Wi‑Fi 的手機 StemDJ 把歌傳給這台 Mac 分軌。</string>
+  <key>NSBonjourServices</key><array><string>_stemdj._tcp</string></array>
 </dict>
 </plist>
 PLIST

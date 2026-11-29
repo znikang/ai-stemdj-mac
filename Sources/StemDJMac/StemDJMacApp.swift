@@ -6,6 +6,7 @@ import SwiftUI
 struct StemDJMacApp: App {
     @StateObject private var library = Library()
     @StateObject private var player = PlayerModel()
+    @StateObject private var remote = RemoteServer()
 
     init() {
         // Also behave like a normal app when started as a bare executable (swift run).
@@ -17,7 +18,9 @@ struct StemDJMacApp: App {
             ContentView()
                 .environmentObject(library)
                 .environmentObject(player)
+                .environmentObject(remote)
                 .frame(minWidth: 980, minHeight: 620)
+                .onAppear { remote.attach(library) }
         }
         .commands {
             CommandGroup(replacing: .newItem) {
