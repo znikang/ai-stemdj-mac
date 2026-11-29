@@ -57,4 +57,26 @@ final class LyricsTests: XCTestCase {
         XCTAssertGreaterThan(LyricsAligner.similarity("我們去海邊", "今天我们去海边玩"), 0.99)
         XCTAssertLessThan(LyricsAligner.similarity("hello world", "something else"), 0.2)
     }
+
+    /// Whisper stamped a whole line with one instant: it is spread between its
+    /// neighbours instead of piling up (the chords above it then land right).
+    func testSqueezedTimestampsAreSpread() {
+        var heard: [HeardWord] = []
+        for (i, c) in "君が好き".enumerated() { heard.append(HeardWord(text: String(c), start: 10 + Double(i) * 0.5, end: 10.4 + Double(i) * 0.5)) }
+        for c in "たとき素直に聴いて" { heard.append(HeardWord(text: String(c), start: 50, end: 50)) }
+        for (i, c) in "すぐに焼く".enumerated() { heard.append(HeardWord(text: String(c), start: 50 + Double(i) * 0.4, end: 50.3 + Double(i) * 0.4)) }
+        let r = LyricsAligner.align(lines: ["君が好きたとき", "素直に聴いて", "すぐに焼く"], lrcTimes: nil, heard: heard)
+        let l2 = r.lines[1].words
+        XCTAssertTrue((12000...49000).contains(l2.first!.t), "\(l2.map(\.t))")
+        XCTAssertGreaterThan(l2.last!.t - l2.first!.t, 2000)
+        XCTAssertLessThan(r.lines[0].words[4].t, 15000)  // たとき stays with its own line
+    }
+
+    /// A repeated chorus matched to the wrong repeat goes back to its LRC slot.
+    func testRepeatGoesBackToItsSlot() {
+        var heard: [HeardWord] = []
+        for (i, c) in "愛してる".enumerated() { heard.append(HeardWord(text: String(c), start: 20 + Double(i) * 0.5, end: 20.4 + Double(i) * 0.5)) }
+        let r = LyricsAligner.align(lines: ["さよなら", "愛してる", "さよなら", "愛してる"], lrcTimes: [5000, 20000, 60000, 75000], heard: heard)
+        XCTAssertEqual(r.lines.map(\.t), [5000, 20000, 60000, 75000])
+    }
 }

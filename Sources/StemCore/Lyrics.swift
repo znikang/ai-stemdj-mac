@@ -281,13 +281,59 @@ public enum LyricsAligner {
                 }
             }
         }
-        // Fill unmatched units: interpolate between matched neighbours (same line
-        // first), else from the LRC line time, else spread evenly.
+        // Whisper sometimes stamps a run of words with (nearly) the same time: tokens
+        // squeezed at the end of a segment. Matches there carry no real timing, and
+        // keeping them piles whole lines onto one instant. Drop them; they get filled.
+        var k0 = 0
+        while k0 < n {
+            guard let t0 = times[k0] else { k0 += 1; continue }
+            var e = k0
+            var last = t0
+            while e + 1 < n, let b = times[e + 1], b - last < 0.04 { last = b; e += 1 }
+            if e - k0 + 1 >= 3 {
+                for x in k0...e { times[x] = nil; durs[x] = nil }
+                matchedCount -= e - k0 + 1
+            }
+            k0 = e + 1
+        }
+        // With LRC line times: a match far outside its line's slot (a repeated chorus
+        // matched to the wrong repeat) is dropped too. The slot is shifted by the
+        // song's median offset between the LRC and the vocals.
+        var lrcOffset = 0.0
+        if let lt = lrcTimes, lt.count >= lines.count {
+            // (only plausible offsets count: a few wrong matches must not move the slots)
+            let offs = (0..<n).compactMap { k in times[k].map { $0 - Double(lt[lu[k].line]) / 1000 } }
+                .filter { abs($0) < 15 }.sorted()
+            if !offs.isEmpty { lrcOffset = offs[offs.count / 2] }
+            for k in 0..<n {
+                guard let t = times[k] else { continue }
+                let li = lu[k].line
+                let start = Double(lt[li]) / 1000 + lrcOffset
+                let end = (li + 1 < lt.count ? Double(lt[li + 1]) / 1000 : start + 15) + lrcOffset
+                if t < start - 3 || t > end + 3 {
+                    times[k] = nil
+                    durs[k] = nil
+                    matchedCount -= 1
+                }
+            }
+        }
+
+        // Fill unmatched units: a line with no match at all goes to its LRC time
+        // (when there is one); otherwise interpolate between matched neighbours
+        // (same line first), else spread evenly.
         let known = times.indices.filter { times[$0] != nil }
+        let matchedLines = Set(known.map { lu[$0].line })
         for k in 0..<n where times[k] == nil {
             let prev = known.last(where: { $0 < k })
             let next = known.first(where: { $0 > k })
-            if let p = prev, let q = next, let tp = times[p], let tq = times[q] {
+            if let lt = lrcTimes, lu[k].line < lt.count, !matchedLines.contains(lu[k].line) {
+                // whole line unheard: its LRC time, kept between its neighbours
+                let firstOfLine = lu.firstIndex(where: { $0.line == lu[k].line }) ?? k
+                var t = Double(lt[lu[k].line]) / 1000 + lrcOffset + 0.25 * Double(k - firstOfLine)
+                if let p = prev, let tp = times[p] { t = max(t, tp + 0.05) }
+                if let q = next, let tq = times[q] { t = min(t, tq - 0.05) }
+                times[k] = max(0, t)
+            } else if let p = prev, let q = next, let tp = times[p], let tq = times[q] {
                 let lerp = tp + (tq - tp) * Double(k - p) / Double(q - p)
                 let sameP = lu[p].line == lu[k].line, sameQ = lu[q].line == lu[k].line
                 // Across a pause between lines, stay next to the line's own sung part.
