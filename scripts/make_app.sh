@@ -12,6 +12,7 @@ cp "$BIN" "$APP/Contents/MacOS/StemDJMac"
 cp -R "$MODEL" "$APP/Contents/Resources/StemModel.mlpackage"
 cp "$META" "$APP/Contents/Resources/StemModel.json"
 cp Sources/CLame/COPYING "$APP/Contents/Resources/LAME-COPYING.txt"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -21,6 +22,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>StemDJ</string>
   <key>CFBundleDisplayName</key><string>StemDJ</string>
   <key>CFBundleExecutable</key><string>StemDJMac</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>
