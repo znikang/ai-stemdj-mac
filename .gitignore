@@ -4,3 +4,4 @@ DerivedData/
 *.xcodeproj/
 Models/
 __pycache__/
+debug/
