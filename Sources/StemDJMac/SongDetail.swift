@@ -367,10 +367,25 @@ private struct ChordPane: View {
         }
     }
 
-    /// Lyric lines that start within [a, b).
+    /// What is sung within [a, b): the characters whose time falls in it (a line
+    /// sung across two rows is split between them); lines without word timing by
+    /// their start.
     private func lyricLines(from a: Double, to b: Double) -> String {
         guard let l = lyrics else { return "" }
-        return l.lines.filter { Double($0.t) / 1000 >= a && Double($0.t) / 1000 < b }.map(\.text).joined(separator: "　")
+        let a0 = Int(a * 1000), b0 = Int(b * 1000)
+        var parts: [String] = []
+        for ln in l.lines {
+            if ln.words.isEmpty {
+                if ln.t >= a0 && ln.t < b0 { parts.append(ln.text) }
+                continue
+            }
+            let sung = ln.words.filter { $0.t >= a0 && $0.t < b0 }
+            guard !sung.isEmpty else { continue }
+            parts.append(sung.map { w in
+                (w.w.unicodeScalars.first?.value ?? 0) < 0x2E80 ? w.w + " " : w.w
+            }.joined().trimmingCharacters(in: .whitespaces))
+        }
+        return parts.joined(separator: "　")
     }
 
     @ViewBuilder
