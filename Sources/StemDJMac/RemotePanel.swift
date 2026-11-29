@@ -25,12 +25,12 @@ struct RemotePanel: View {
             if remote.devices.isEmpty {
                 Text("還沒有").foregroundStyle(.secondary)
             } else {
-                ForEach(remote.devices.sorted(by: { $0.value < $1.value }), id: \.key) { token, name in
+                ForEach(remote.devices.sorted(by: { $0.value < $1.value }), id: \.key) { entry in
                     HStack {
                         Image(systemName: "iphone")
-                        Text(name)
+                        Text(entry.value)
                         Spacer()
-                        Button("取消配對", role: .destructive) { remote.forget(token) }
+                        Button("取消配對", role: .destructive) { remote.forget(entry.key) }
                     }
                 }
             }
