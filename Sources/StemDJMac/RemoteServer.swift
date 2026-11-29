@@ -10,7 +10,11 @@ import StemCore
 ///   POST /jobs?name=<file name>        body = audio file  -> {"id"}
 ///   GET  /jobs/<id>                    -> {"status","progress","error","stems"}
 ///   GET  /jobs/<id>/stems/<stem>       -> 16-bit stereo WAV
-///   GET  /jobs/<id>/lyrics             -> lyrics JSON (404 until there are any)
+///   GET  /jobs/<id>/lyrics             -> lyrics JSON (202 while Whisper runs, 404 none)
+///   GET  /songs                        -> every song in this Mac's library:
+///        [{"id","title","status","progress","duration","bpm","lyrics","addedAt"}]
+///        ("done" ones download with /jobs/<id>/stems/<stem>, no upload needed)
+///   POST /songs/<id>/separate          -> separate again / retry a failed one
 /// Everything except /info and /pair needs `Authorization: Bearer <token>`.
 @MainActor
 final class RemoteServer: ObservableObject {
@@ -112,6 +116,28 @@ final class RemoteServer: ObservableObject {
         }
         guard let library else { return .json(503, ["error": "not ready"]) }
 
+        if r.method == "GET" && parts == ["songs"] {
+            let list: [[String: Any]] = library.songs.map { s in
+                var o: [String: Any] = ["id": s.id, "title": s.title, "duration": s.duration,
+                                        "addedAt": s.addedAt.timeIntervalSince1970]
+                switch s.status {
+                case .queued: o["status"] = "queued"; o["progress"] = 0
+                case .separating(let p): o["status"] = "separating"; o["progress"] = p
+                case .done: o["status"] = "done"; o["progress"] = 1; o["stems"] = kStemNames
+                case .failed(let m): o["status"] = "failed"; o["error"] = m
+                }
+                if let b = s.bpm { o["bpm"] = b }
+                o["lyrics"] = s.lyrics == nil || s.lyrics == "pending" ? "pending"
+                    : FileManager.default.fileExists(atPath: library.lyricsURL(s).path) ? "ready" : "none"
+                return o
+            }
+            return .jsonArray(200, list)
+        }
+        if r.method == "POST", parts.count == 3, parts[0] == "songs", parts[2] == "separate" {
+            guard let s = library.songs.first(where: { $0.id == parts[1] }) else { return .json(404, ["error": "沒有這首"]) }
+            if !s.status.isBusy { library.retry(s) }
+            return .json(200, ["id": s.id])
+        }
         if r.method == "POST" && parts == ["jobs"] {
             guard !r.body.isEmpty else { return .json(400, ["error": "沒有收到檔案"]) }
             let fileName = sanitize(r.query["name"] ?? "song.mp3")
@@ -191,6 +217,11 @@ struct HTTPResponse {
 
     static func json(_ status: Int, _ obj: [String: Any]) -> HTTPResponse {
         let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
+        return HTTPResponse(status: status, contentType: "application/json; charset=utf-8", body: data)
+    }
+
+    static func jsonArray(_ status: Int, _ list: [[String: Any]]) -> HTTPResponse {
+        let data = (try? JSONSerialization.data(withJSONObject: list)) ?? Data("[]".utf8)
         return HTTPResponse(status: status, contentType: "application/json; charset=utf-8", body: data)
     }
 }
