@@ -58,8 +58,14 @@ public final class ChordRecognizer: @unchecked Sendable {  // MLModel prediction
         var mono = [Float](repeating: 0, count: n)
         for i in 0..<n { mono[i] = 0.5 * (audio.left[i] + audio.right[i]) }
         let logp = try frameLogProbs(mono, sampleRate: AudioIO.sampleRate)
-        let segs = Self.segments(logp, beats: beats, duration: Double(n) / AudioIO.sampleRate)
-        return Self.named(segs)
+        let raw = Self.segments(logp, beats: beats, duration: Double(n) / AudioIO.sampleRate)
+        // A chord shorter than 1½ beats (≈ 0.6 s without beats) is a flicker.
+        var minDur = 0.6
+        if let b = beats, b.count >= 8 {
+            let gaps = zip(b.dropFirst(), b).map { $0 - $1 }.sorted()
+            minDur = max(0.3, min(1.2, 1.5 * gaps[gaps.count / 2]))
+        }
+        return Self.named(Self.simplify(raw, minDur: minDur))
     }
 
     /// log-softmax per frame, frames x 170.
@@ -171,6 +177,49 @@ public final class ChordRecognizer: @unchecked Sendable {  // MLModel prediction
             } else {
                 out.append((cell.t0, cell.t1 - cell.t0, c))
             }
+        }
+        return out
+    }
+
+    /// Fewer, steadier chords: a quick change of quality on the same root
+    /// (G#m → G#m7 → G#m, B → B7 for a beat) becomes one chord (the quality heard
+    /// longest), and any chord shorter than `minDur` joins the chord before it.
+    public static func simplify(_ input: [(t: Double, d: Double, c: Int)], minDur: Double) -> [(t: Double, d: Double, c: Int)] {
+        var s = input
+        func root(_ c: Int) -> Int { label(c).root }
+        var changed = true
+        while changed {
+            changed = false
+            // same root, one side short: one chord
+            var i = 1
+            while i < s.count {
+                let a = s[i - 1], b = s[i]
+                if root(a.c) >= 0 && root(a.c) == root(b.c) && min(a.d, b.d) < 1.0 {
+                    s[i - 1] = (a.t, b.t + b.d - a.t, a.d >= b.d ? a.c : b.c)
+                    s.remove(at: i)
+                    changed = true
+                } else {
+                    i += 1
+                }
+            }
+            // too short: into the chord before (or after, at the start / after silence)
+            if let k = s.indices.first(where: { root(s[$0].c) >= 0 && s[$0].d < minDur }), s.count > 1 {
+                if k > 0 && root(s[k - 1].c) >= 0 {
+                    s[k - 1].d = s[k].t + s[k].d - s[k - 1].t
+                } else if k + 1 < s.count {
+                    s[k + 1].d = s[k + 1].t + s[k + 1].d - s[k].t
+                    s[k + 1].t = s[k].t
+                } else {
+                    s[k - 1].d = s[k].t + s[k].d - s[k - 1].t
+                }
+                s.remove(at: k)
+                changed = true
+            }
+        }
+        // merge equal neighbours left over
+        var out: [(t: Double, d: Double, c: Int)] = []
+        for x in s {
+            if let last = out.last, last.c == x.c { out[out.count - 1].d = x.t + x.d - last.t } else { out.append(x) }
         }
         return out
     }

@@ -58,6 +58,20 @@ final class ChordsTests: XCTestCase {
         XCTAssertEqual(s[1].t + s[1].d, 8, accuracy: 1e-9)
     }
 
+    func testSimplifyRemovesFlicker() {
+        // G#m G#m7 G#m (a beat each) E B B7(short) E, plus a lone short F# between them
+        let gsm = 8 * 14 + 0, gsm7 = 8 * 14 + 6, e = 4 * 14 + 1, b = 11 * 14 + 1, b7 = 11 * 14 + 9, fs = 6 * 14 + 1
+        let raw = [(t: 0.0, d: 0.4, c: gsm), (t: 0.4, d: 0.4, c: gsm7), (t: 0.8, d: 0.8, c: gsm), (t: 1.6, d: 1.6, c: e),
+                   (t: 3.2, d: 0.3, c: fs), (t: 3.5, d: 2.3, c: b), (t: 5.8, d: 0.8, c: b7), (t: 6.6, d: 1.6, c: e)]
+        let s = ChordRecognizer.simplify(raw, minDur: 0.6)
+        XCTAssertEqual(s.map(\.c), [gsm, e, b, e])
+        XCTAssertEqual(s[0].d, 1.6, accuracy: 1e-9)
+        XCTAssertEqual(s.last!.t + s.last!.d, 8.2, accuracy: 1e-9)
+        // a real change of quality that lasts (F# for bars, then F#m7 for bars) stays
+        let fsm7 = 6 * 14 + 6
+        XCTAssertEqual(ChordRecognizer.simplify([(t: 0, d: 3, c: fs), (t: 3, d: 2.7, c: fsm7)], minDur: 0.6).map(\.c), [fs, fsm7])
+    }
+
     func testWithoutBeats() {
         let lp = logp([(0, 3, 1), (3, 6, 5 * 14 + 1)], frames: 64)
         let s = ChordRecognizer.segments(lp, beats: nil, duration: 6)
