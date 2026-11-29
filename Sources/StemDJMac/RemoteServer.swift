@@ -138,6 +138,11 @@ final class RemoteServer: ObservableObject {
             if !s.status.isBusy { library.retry(s) }
             return .json(200, ["id": s.id])
         }
+        if r.method == "POST", parts.count == 3, parts[0] == "jobs", parts[2] == "cancel" {
+            guard let s = library.songs.first(where: { $0.id == parts[1] }) else { return .json(404, ["error": "沒有這首"]) }
+            library.cancel(s)
+            return .json(200, ["id": s.id])
+        }
         if r.method == "POST" && parts == ["jobs"] {
             guard !r.body.isEmpty else { return .json(400, ["error": "沒有收到檔案"]) }
             let fileName = sanitize(r.query["name"] ?? "song.mp3")

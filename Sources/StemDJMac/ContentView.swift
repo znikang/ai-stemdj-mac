@@ -19,6 +19,12 @@ struct ContentView: View {
                     ToolbarItem {
                         Button { importing = true } label: { Label("加入歌曲", systemImage: "plus") }
                     }
+                    if library.hasWork {
+                        ToolbarItem {
+                            Button { library.cancelAll() } label: { Label("全部停止", systemImage: "stop.circle") }
+                                .help("停止正在分的歌，排隊的也全部取消")
+                        }
+                    }
                     ToolbarItem {
                         Button { showRemote = true } label: { Label("手機連線", systemImage: "iphone.radiowaves.left.and.right") }
                     }
@@ -80,7 +86,7 @@ struct SongList: View {
                     SongRow(song: song).tag(song.id)
                         .contextMenu {
                             if case .failed = song.status { Button("重新分軌") { library.retry(song) } }
-                            if song.status.isBusy { Button("取消") { library.cancel(song) } }
+                            if song.status.isBusy || song.status == .queued { Button("停止") { library.cancel(song) } }
                             Button("在 Finder 顯示原始檔") {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: song.sourcePath)])
                             }

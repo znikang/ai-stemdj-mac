@@ -12,13 +12,16 @@ struct SongDetail: View {
         case .done:
             DoneView(song: song)
         case .queued:
-            Status(title: song.title, text: "排隊中，前面的歌分完就輪到它。")
+            VStack(spacing: 12) {
+                Status(title: song.title, text: "排隊中，前面的歌分完就輪到它。")
+                Button("停止") { library.cancel(song) }
+            }
         case .separating(let p):
             VStack(spacing: 14) {
                 Text(song.title).font(.title2)
                 ProgressView(value: p).frame(width: 320)
                 Text("分軌中 \(Int(p * 100))%（BS-RoFormer SW，每段 13 秒）").foregroundStyle(.secondary)
-                Button("取消") { library.cancel(song) }
+                Button("停止") { library.cancel(song) }
             }
         case .failed(let m):
             VStack(spacing: 12) {

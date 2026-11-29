@@ -121,6 +121,9 @@ struct MenuBarPanel: View {
             } else {
                 Text("沒有在分軌").foregroundStyle(.secondary)
             }
+            if library.hasWork {
+                Button("全部停止分軌") { library.cancelAll() }
+            }
             if let e = library.lyricsStatus.first, let s = library.songs.first(where: { $0.id == e.key }) {
                 Text("歌詞：\(s.title) — \(e.value)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }

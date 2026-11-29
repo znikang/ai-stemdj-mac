@@ -106,7 +106,22 @@ final class Library: ObservableObject {
         runQueue()
     }
 
-    func cancel(_ s: Song) { cancels.insert(s.id) }
+    /// Stops a song: taken out of the queue if it is waiting, cancelled if it is separating.
+    func cancel(_ s: Song) {
+        guard let cur = songs.first(where: { $0.id == s.id }) else { return }
+        switch cur.status {
+        case .queued: update(s.id) { $0.status = .failed("已取消") }
+        case .separating: cancels.insert(s.id)
+        default: break
+        }
+    }
+
+    /// Stops the song being separated and empties the queue.
+    func cancelAll() {
+        for s in songs where s.status == .queued || s.status.isBusy { cancel(s) }
+    }
+
+    var hasWork: Bool { songs.contains { $0.status == .queued || $0.status.isBusy } }
 
     func lyricsURL(_ s: Song) -> URL { dir(s).appendingPathComponent("lyrics.json") }
 
@@ -141,6 +156,7 @@ final class Library: ObservableObject {
 
     private func process(_ song: Song) async {
         let id = song.id
+        guard songs.first(where: { $0.id == id })?.status == .queued else { return }
         cancels.remove(id)
         update(id) { $0.status = .separating(0) }
         do {
