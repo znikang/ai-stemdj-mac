@@ -232,7 +232,7 @@ private struct LyricsPane: View {
         for ch in c.chords where ch.root >= 0 && ch.t >= t0 - 0.05 && ch.t < t1 - 0.05 {
             let ms = Int(ch.t * 1000)
             let w = ln.words.lastIndex { $0.t <= ms + 120 } ?? 0
-            out[w] = out[w].map { $0 + " " + ch.name } ?? ch.name
+            out[w] = out[w].map { $0 + " · " + ch.name } ?? ch.name
         }
         return out
     }
@@ -288,7 +288,9 @@ private struct LyricsPane: View {
                 ForEach(Array(ln.words.enumerated()), id: \.offset) { k, w in
                     let latin = (w.w.unicodeScalars.first?.value ?? 0) < 0x2E80
                     VStack(alignment: .leading, spacing: 0) {
+                        // A gap after each chord name: chords on neighbouring words don't run together ("B E", not "BE").
                         Text(marks[k] ?? " ").font(.callout.bold()).foregroundStyle(kStemColors[2])
+                            .padding(.trailing, marks[k] == nil ? 0 : 8)
                         Text(latin ? w.w + " " : w.w)
                             .font(current ? .title3.bold() : .body)
                             .foregroundStyle(current ? (now >= w.t + w.d / 2 ? kStemColors[3] : .primary) : .secondary)
