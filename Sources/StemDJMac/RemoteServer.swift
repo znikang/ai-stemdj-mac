@@ -138,6 +138,9 @@ final class RemoteServer: ObservableObject {
                 case .separating(let p): o["status"] = "separating"; o["progress"] = p
                 case .done: o["status"] = "done"; o["progress"] = 1; o["stems"] = kStemNames
                     o["seconds"] = song.separationSeconds
+                    // lyrics: "pending" while Whisper runs; the phone polls /lyrics until ready
+                    o["lyrics"] = song.lyrics == nil || song.lyrics == "pending" ? "pending"
+                        : FileManager.default.fileExists(atPath: library.lyricsURL(song).path) ? "ready" : "none"
                 case .failed(let m): o["status"] = "failed"; o["error"] = m
                 }
                 return .json(200, o)
@@ -152,7 +155,12 @@ final class RemoteServer: ObservableObject {
             }
             if parts.count == 3, parts[2] == "lyrics" {
                 let url = library.dir(song).appendingPathComponent("lyrics.json")
-                guard let data = try? Data(contentsOf: url) else { return .json(404, ["error": "沒有歌詞"]) }
+                guard let data = try? Data(contentsOf: url) else {
+                    if song.status == .done, song.lyrics == nil || song.lyrics == "pending" {
+                        return .json(202, ["status": "pending"])
+                    }
+                    return .json(404, ["error": "沒有歌詞"])
+                }
                 return HTTPResponse(status: 200, contentType: "application/json", body: data)
             }
         }

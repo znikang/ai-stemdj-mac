@@ -30,6 +30,8 @@ struct Song: Identifiable, Codable, Equatable {
     var separationSeconds: Double = 0
     var status: SongStatus = .queued
     var addedAt: Date = Date()
+    /// nil = not tried, "pending", "aligned" / "lrclib" / "whisper", "none", "failed: …"
+    var lyrics: String?
 }
 
 /// Songs, the separation queue and where everything lives on disk:
@@ -38,6 +40,10 @@ struct Song: Identifiable, Codable, Equatable {
 final class Library: ObservableObject {
     @Published var songs: [Song] = []
     @Published var modelStatus = ""
+    @Published var lyricsStatus: [String: String] = [:]   // song id -> what is happening now
+    @Published var lyricsEnabled: Bool = UserDefaults.standard.object(forKey: "lyricsEnabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(lyricsEnabled, forKey: "lyricsEnabled") }
+    }
     @Published var computeUnits: String = UserDefaults.standard.string(forKey: "computeUnits") ?? "all" {
         didSet {
             UserDefaults.standard.set(computeUnits, forKey: "computeUnits")
@@ -49,6 +55,8 @@ final class Library: ObservableObject {
     private var separator: Separator?
     private var worker: Task<Void, Never>?
     private let cancels = CancelSet()
+    private let lyricsService = LyricsService()
+    private var lyricsWorker: Task<Void, Never>?
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -57,7 +65,9 @@ final class Library: ObservableObject {
         load()
         // Anything interrupted last time goes back into the queue.
         for i in songs.indices where songs[i].status.isBusy { songs[i].status = .queued }
+        for i in songs.indices where songs[i].lyrics == "pending" { songs[i].lyrics = nil }
         runQueue()
+        runLyricsQueue()
     }
 
     var songsDir: URL { root.appendingPathComponent("songs", isDirectory: true) }
@@ -94,6 +104,19 @@ final class Library: ObservableObject {
     }
 
     func cancel(_ s: Song) { cancels.insert(s.id) }
+
+    func lyricsURL(_ s: Song) -> URL { dir(s).appendingPathComponent("lyrics.json") }
+
+    func lyrics(_ s: Song) -> SongLyricsOut? {
+        guard let d = try? Data(contentsOf: lyricsURL(s)) else { return nil }
+        return try? JSONDecoder().decode(SongLyricsOut.self, from: d)
+    }
+
+    func redoLyrics(_ s: Song) {
+        try? FileManager.default.removeItem(at: lyricsURL(s))
+        update(s.id) { $0.lyrics = nil }
+        runLyricsQueue(force: true)
+    }
 
     private func update(_ id: String, _ f: (inout Song) -> Void) {
         guard let i = songs.firstIndex(where: { $0.id == id }) else { return }
@@ -145,13 +168,54 @@ final class Library: ObservableObject {
                 $0.status = .done
                 $0.duration = duration
                 $0.separationSeconds = secs
+                $0.lyrics = nil
             }
+            runLyricsQueue()
         } catch SeparationError.cancelled {
             if songs.contains(where: { $0.id == id }) { update(id) { $0.status = .failed("已取消") } }
         } catch {
             update(id) { $0.status = .failed(error.localizedDescription) }
         }
         cancels.remove(id)
+    }
+
+    // MARK: - lyrics (after separation, one song at a time, never blocks separating)
+
+    private func runLyricsQueue(force: Bool = false) {
+        guard lyricsWorker == nil, lyricsEnabled || force else { return }
+        lyricsWorker = Task { [weak self] in
+            while let self, let next = self.songs.last(where: { $0.status == .done && $0.lyrics == nil }) {
+                await self.makeLyrics(next)
+                if !self.lyricsEnabled && !force { break }
+            }
+            self?.lyricsWorker = nil
+        }
+    }
+
+    private func makeLyrics(_ song: Song) async {
+        let id = song.id
+        update(id) { $0.lyrics = "pending" }
+        let vocalsURL = stemFiles(song)[kStemNames.firstIndex(of: "vocals") ?? 3]
+        let src = URL(fileURLWithPath: song.sourcePath)
+        let out = lyricsURL(song)
+        let status: @Sendable (String) -> Void = { [weak self] m in
+            Task { @MainActor in self?.lyricsStatus[id] = m }
+        }
+        let service = lyricsService
+        let result: String = await Task.detached(priority: .utility) {
+            do {
+                let vocals = try AudioIO.decode(vocalsURL)
+                guard let l = await service.makeLyrics(source: src, vocals: vocals, status: status) else { return "none" }
+                let enc = JSONEncoder()
+                enc.outputFormatting = [.withoutEscapingSlashes]
+                try enc.encode(l).write(to: out)
+                return l.source
+            } catch {
+                return "failed: \(error.localizedDescription)"
+            }
+        }.value
+        lyricsStatus[id] = nil
+        if songs.contains(where: { $0.id == id }) { update(id) { $0.lyrics = result } }
     }
 
     private func loadSeparator() async throws -> Separator {

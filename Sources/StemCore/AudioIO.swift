@@ -130,6 +130,31 @@ public enum AudioIO {
         Int16(max(-32768, min(32767, (v * 32767).rounded())))
     }
 
+    /// Mono mix at another sample rate (16 kHz for Whisper).
+    public static func monoResampled(_ a: StereoAudio, to rate: Double) throws -> [Float] {
+        let n = a.count
+        guard n > 0,
+              let inFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+              let outFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
+              let conv = AVAudioConverter(from: inFmt, to: outFmt),
+              let inBuf = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: AVAudioFrameCount(n)) else { return [] }
+        let p = inBuf.floatChannelData![0]
+        for i in 0..<n { p[i] = 0.5 * (a.left[i] + a.right[i]) }
+        inBuf.frameLength = AVAudioFrameCount(n)
+        let cap = AVAudioFrameCount(Double(n) * rate / sampleRate) + 1024
+        guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: cap) else { return [] }
+        var given = false
+        var err: NSError?
+        conv.convert(to: outBuf, error: &err) { _, status in
+            if given { status.pointee = .endOfStream; return nil }
+            given = true
+            status.pointee = .haveData
+            return inBuf
+        }
+        if let err { throw AudioIOError.cannotRead(err.localizedDescription) }
+        return Array(UnsafeBufferPointer(start: outBuf.floatChannelData![0], count: Int(outBuf.frameLength)))
+    }
+
     /// Peak envelope for drawing: `bins` values in 0…1.
     public static func peaks(_ a: StereoAudio, bins: Int = 1200) -> [Float] {
         guard a.count > 0 else { return [] }

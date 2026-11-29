@@ -57,6 +57,7 @@ private struct DoneView: View {
                             StemRow(index: i, peaks: peaks[i])
                         }
                     }
+                    LyricsPane(song: song)
                     if let e = player.error { Text(e).foregroundStyle(.red) }
                 }
                 .padding(20)
@@ -156,6 +157,88 @@ struct Waveform: View {
             ctx.fill(path, with: .color(color))
             let x = size.width * CGFloat(progress)
             ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(.primary))
+        }
+    }
+}
+
+/// Karaoke lyrics: current line large, sung part of it coloured word by word.
+private struct LyricsPane: View {
+    @EnvironmentObject var library: Library
+    @EnvironmentObject var player: PlayerModel
+    let song: Song
+    @State private var lyrics: SongLyricsOut?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("歌詞").font(.headline)
+                Text(sourceText).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if song.lyrics != "pending" {
+                    Button(lyrics == nil ? "找歌詞" : "重新對時間") { library.redoLyrics(song) }
+                }
+            }
+            if let l = lyrics, !l.lines.isEmpty {
+                let ms = Int(player.position * 1000)
+                let cur = l.lines.lastIndex(where: { $0.t <= ms })
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(window(l, cur), id: \.self) { i in
+                        line(l.lines[i], now: ms, current: i == cur)
+                            .onTapGesture { player.seek(to: Double(l.lines[i].t) / 1000) }
+                    }
+                }
+            } else {
+                Text(emptyText).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+        .onAppear { lyrics = library.lyrics(song) }
+        .onChange(of: song.lyrics) { _, _ in lyrics = library.lyrics(song) }
+        .onChange(of: song.id) { _, _ in lyrics = library.lyrics(song) }
+    }
+
+    private var sourceText: String {
+        guard let l = lyrics else { return "" }
+        switch l.source {
+        case "aligned": return "LRCLIB 歌詞 · 時間對人聲（\(Int(l.matched * 100))% 對上）"
+        case "lrclib": return "LRCLIB（逐行時間）"
+        default: return "Whisper 聽寫（可能有錯字）"
+        }
+    }
+
+    private var emptyText: String {
+        if song.lyrics == "pending" { return library.lyricsStatus[song.id] ?? "等待中…" }
+        if song.lyrics == "none" { return "找不到歌詞，人聲也聽不出字。" }
+        if let s = song.lyrics, s.hasPrefix("failed") { return "做歌詞失敗：\(s.dropFirst(8))" }
+        return library.lyricsEnabled ? "排隊中…" : "設定裡關了自動歌詞，可以按「找歌詞」。"
+    }
+
+    /// The previous line, the current one and the next three.
+    private func window(_ l: SongLyricsOut, _ cur: Int?) -> [Int] {
+        let c = cur ?? -1
+        let lo = max(0, c - 1), hi = min(l.lines.count, max(c, 0) + 4)
+        return lo < hi ? Array(lo..<hi) : []
+    }
+
+    /// Words already sung in the vocals colour; Latin words keep their spaces.
+    private func karaoke(_ ln: LyricLineOut, now: Int) -> Text {
+        var t = Text("")
+        for w in ln.words {
+            let latin = (w.w.unicodeScalars.first?.value ?? 0) < 0x2E80
+            t = t + Text(latin ? w.w + " " : w.w).foregroundColor(now >= w.t + w.d / 2 ? kStemColors[3] : .primary)
+        }
+        return t
+    }
+
+    @ViewBuilder
+    private func line(_ ln: LyricLineOut, now: Int, current: Bool) -> some View {
+        if current && !ln.words.isEmpty {
+            karaoke(ln, now: now).font(.title3.bold())
+        } else {
+            Text(ln.text)
+                .font(current ? .title3.bold() : .body)
+                .foregroundStyle(current ? .primary : .secondary)
         }
     }
 }

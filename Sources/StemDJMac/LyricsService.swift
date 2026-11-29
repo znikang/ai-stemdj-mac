@@ -1,0 +1,159 @@
+import Foundation
+import StemCore
+import WhisperKit
+
+/// Lyrics for a separated song, with per-word timing for karaoke:
+///   1. tags / file name -> LRCLIB (text, and line timing when it has it)
+///   2. Whisper on the separated vocals -> what is sung, with word timestamps
+///   3. LRCLIB text aligned to what was heard ("aligned"); a live or edited
+///      version lines up because the timing comes from this recording
+///   4. no title known or LRCLIB has nothing: search with the first heard lines
+///      (LRCLIB, and Genius when a token is set) and check the guess against
+///      what was heard
+///   5. still nothing: the recognised text itself ("whisper")
+final class LyricsService: @unchecked Sendable {
+    /// Full large-v3: clearly better than the turbo variants on sung Japanese/Chinese.
+    /// (Names are matched as "*<name>/*" against argmaxinc/whisperkit-coreml.)
+    static let model = "openai_whisper-large-v3_947MB"
+    private var whisper: WhisperKit?
+
+    func makeLyrics(source: URL, vocals: StereoAudio, status: @escaping @Sendable (String) -> Void) async -> SongLyricsOut? {
+        var tags = await readSongTags(source)
+        tags.duration = Double(vocals.count) / AudioIO.sampleRate
+        status("找歌詞（LRCLIB）…")
+        var hit = await LrcLib.find(tags)
+
+        let heard: [(text: String, words: [HeardWord])]
+        do {
+            heard = try await transcribe(vocals, language: hit.map { Self.language(of: lyricsText($0)) } ?? nil, status: status)
+        } catch {
+            status("Whisper 失敗：\(error.localizedDescription)")
+            heard = []
+        }
+        let heardText = heard.map(\.text).joined(separator: " ")
+
+        // A hit whose words were never sung is the wrong song (or a bad tag guess).
+        if let h = hit, !heard.isEmpty, LyricsAligner.similarity(lyricsText(h), heardText) < 0.2 { hit = nil }
+        if hit == nil, !heard.isEmpty {
+            status("用聽到的歌詞反查歌名…")
+            hit = await reverseLookup(heard: heard, heardText: heardText, duration: tags.duration)
+        }
+
+        if let h = hit {
+            let synced = h.synced.map(parseLRC) ?? []
+            let lines = synced.isEmpty
+                ? (h.plain ?? "").components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                : synced.map(\.1)
+            let times = synced.isEmpty ? nil : synced.map(\.0)
+            if !heard.isEmpty {
+                let r = LyricsAligner.align(lines: lines, lrcTimes: times, heard: heard.flatMap(\.words))
+                if r.matched >= 0.3 {
+                    return SongLyricsOut(source: "aligned", trackName: h.trackName, artistName: h.artistName, matched: r.matched, lines: r.lines)
+                }
+            }
+            if let times {
+                return SongLyricsOut(source: "lrclib", trackName: h.trackName, artistName: h.artistName,
+                                     lines: zip(times, lines).map { LyricLineOut(t: $0.0, text: $0.1) })
+            }
+        }
+        guard !heard.isEmpty else { return nil }
+        return SongLyricsOut(source: "whisper", trackName: tags.title, artistName: tags.artist,
+                             lines: LyricsAligner.linesFromWhisper(heard))
+    }
+
+    // MARK: - Whisper
+
+    /// Main language of a lyrics text: kana -> ja, hangul -> ko, han -> zh, else en.
+    /// nil when there is nothing to go by (Whisper then detects it).
+    static func language(of text: String) -> String? {
+        var kana = 0, hangul = 0, han = 0, latin = 0
+        for u in text.unicodeScalars {
+            switch u.value {
+            case 0x3040...0x30FF: kana += 1
+            case 0xAC00...0xD7AF: hangul += 1
+            case 0x4E00...0x9FFF, 0x3400...0x4DBF: han += 1
+            case 0x41...0x5A, 0x61...0x7A: latin += 1
+            default: break
+            }
+        }
+        let cjk = kana + hangul + han
+        if cjk == 0 { return latin > 0 ? "en" : nil }
+        if kana * 10 >= cjk { return "ja" }   // Japanese mixes in lots of kanji
+        if hangul > han { return "ko" }
+        return cjk * 3 >= latin ? "zh" : "en"
+    }
+
+    private func transcribe(_ vocals: StereoAudio, language: String?, status: @escaping @Sendable (String) -> Void) async throws -> [(text: String, words: [HeardWord])] {
+        if whisper == nil {
+            status("第一次使用：下載並準備 Whisper 模型（約 1 GB）…")
+            whisper = try await WhisperKit(WhisperKitConfig(model: Self.model))
+        }
+        guard let whisper else { return [] }
+        status("聽寫人聲軌（Whisper）…")
+        let audio = try AudioIO.monoResampled(vocals, to: 16_000)
+        let options = DecodingOptions(language: language, detectLanguage: language == nil,
+                                      wordTimestamps: true, chunkingStrategy: .vad)
+        let results = try await whisper.transcribe(audioArray: audio, decodeOptions: options)
+        let special = try NSRegularExpression(pattern: "<\\|[^|]*\\|>")
+        func clean(_ s: String) -> String {
+            special.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var out: [(text: String, words: [HeardWord])] = []
+        for r in results {
+            for seg in r.segments {
+                let words = (seg.words ?? []).map { HeardWord(text: clean($0.word), start: Double($0.start), end: Double($0.end)) }
+                    .filter { !$0.text.isEmpty }
+                let text = clean(seg.text)
+                if !text.isEmpty && !words.isEmpty { out.append((text, words)) }
+            }
+        }
+        return out.sorted { ($0.words.first?.start ?? 0) < ($1.words.first?.start ?? 0) }
+    }
+
+    // MARK: - reverse lookup
+
+    private func lyricsText(_ h: LrcHit) -> String {
+        if let s = h.synced { return parseLRC(s).map(\.1).joined(separator: " ") }
+        return h.plain ?? ""
+    }
+
+    private func reverseLookup(heard: [(text: String, words: [HeardWord])], heardText: String, duration: Double) async -> LrcHit? {
+        // A distinctive snippet: a few lines from the first third, skipping very short ones.
+        let lines = heard.map(\.text).filter { $0.count >= 4 }
+        let start = min(lines.count / 3, max(0, lines.count - 3))
+        let snippets = [lines.dropFirst(start).prefix(2).joined(separator: " "), lines.prefix(2).joined(separator: " ")]
+            .filter { !$0.isEmpty }
+        var candidates: [LrcHit] = []
+        for s in snippets {
+            candidates += await LrcLib.search(q: String(s.prefix(60)))
+            if let token = UserDefaults.standard.string(forKey: "geniusToken"), !token.isEmpty {
+                for (title, artist) in await geniusSearch(String(s.prefix(60)), token: token).prefix(3) {
+                    if let h = await LrcLib.find(SongTags(title: title, artist: artist, album: "", duration: duration)) { candidates.append(h) }
+                }
+            }
+        }
+        // Keep the candidate whose lyrics best contain what was heard.
+        let scored = LrcLib.rank(candidates, duration: duration)
+            .map { ($0, LyricsAligner.similarity(heardText, lyricsText($0))) }
+            .sorted { $0.1 > $1.1 }
+        guard let best = scored.first, best.1 >= 0.35 else { return nil }
+        return best.0
+    }
+
+    /// Genius search matches lyric snippets; only title and artist are used.
+    private func geniusSearch(_ q: String, token: String) async -> [(String, String)] {
+        var c = URLComponents(string: "https://api.genius.com/search")!
+        c.queryItems = [URLQueryItem(name: "q", value: q)]
+        var req = URLRequest(url: c.url!, timeoutInterval: 15)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        guard let result = try? await URLSession.shared.data(for: req),
+              let o = try? JSONSerialization.jsonObject(with: result.0) as? [String: Any],
+              let hits = (o["response"] as? [String: Any])?["hits"] as? [[String: Any]] else { return [] }
+        return hits.compactMap { h in
+            guard let r = h["result"] as? [String: Any], let title = r["title"] as? String else { return nil }
+            let artist = (r["primary_artist"] as? [String: Any])?["name"] as? String ?? ""
+            return (title, artist)
+        }
+    }
+}
