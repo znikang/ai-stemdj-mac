@@ -21,9 +21,22 @@ public struct SongChords: Codable, Equatable, Sendable {
     public var source = "btc"
     public var key: SongKey?
     public var chords: [ChordSegment]
-    public init(key: SongKey?, chords: [ChordSegment]) {
+    /// Singing or not, every `vocalHop` seconds, from the vocals stem (nil in older files).
+    public var vocalHop: Double?
+    public var vocal: [Bool]?
+    public init(key: SongKey?, chords: [ChordSegment], vocalHop: Double? = nil, vocal: [Bool]? = nil) {
         self.key = key
         self.chords = chords
+        self.vocalHop = vocalHop
+        self.vocal = vocal
+    }
+
+    /// Share of the time in [a, b) with singing; nil when unknown.
+    public func singing(from a: Double, to b: Double) -> Double? {
+        guard let v = vocal, let hop = vocalHop, hop > 0, b > a else { return nil }
+        let i0 = max(0, Int(a / hop)), i1 = min(v.count, Int((b / hop).rounded(.up)))
+        guard i1 > i0 else { return 0 }
+        return Double(v[i0..<i1].filter { $0 }.count) / Double(i1 - i0)
     }
 
     /// Index of the chord at `seconds`.
@@ -50,6 +63,33 @@ public final class ChordRecognizer: @unchecked Sendable {  // MLModel prediction
         let meta = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String] ?? [:]
         mean = Float(meta["mean"] ?? "") ?? -2.2279879
         std = Float(meta["std"] ?? "") ?? 1.7191329
+    }
+
+    /// Where the vocals stem has singing, every `hop` seconds: louder than −24 dB
+    /// below the vocals' loud parts (separation leaves a quieter bleed), with gaps
+    /// under ½ s (breaths) filled in.
+    public static func vocalActivity(_ v: StereoAudio, hop: Double = 0.1) -> [Bool] {
+        let size = max(1, Int(hop * AudioIO.sampleRate))
+        let frames = v.count / size
+        guard frames > 0 else { return [] }
+        var rms = [Float](repeating: 0, count: frames)
+        for f in 0..<frames {
+            var acc: Float = 0
+            let s0 = f * size
+            for i in s0..<(s0 + size) { let x = 0.5 * (v.left[i] + v.right[i]); acc += x * x }
+            rms[f] = (acc / Float(size)).squareRoot()
+        }
+        let loud = rms.sorted()[min(frames - 1, Int(Double(frames) * 0.9))]
+        guard loud > 1e-4 else { return [Bool](repeating: false, count: frames) }
+        let floor = max(loud * 0.063, 0.003)  // −24 dB, and never below −50 dBFS
+        var on = rms.map { $0 > floor }
+        let fill = Int((0.5 / hop).rounded())
+        var last = -1_000_000
+        for f in 0..<frames where on[f] {
+            if f - last > 1 && f - last <= fill { for g in (last + 1)..<f { on[g] = true } }
+            last = f
+        }
+        return on
     }
 
     /// Chords of `audio` (the harmonic stems mixed: no vocals, no drums), one per beat when `beats` is given.
@@ -378,6 +418,100 @@ public enum ChordSheet {
         for (k, c) in chars.enumerated() {
             out.append(c)
             out += gaps[k] ?? []
+        }
+        return out
+    }
+}
+
+/// One bar of the chord chart: the chords played in it, in order.
+public struct ChordBar: Equatable, Sendable {
+    public var t: Double          // bar start, seconds
+    public var end: Double
+    public var chords: [String]   // names; empty = no chord
+    public var vocal: Bool        // sung in (true when unknown)
+    public init(t: Double, end: Double, chords: [String], vocal: Bool = true) {
+        self.t = t
+        self.end = end
+        self.chords = chords
+        self.vocal = vocal
+    }
+}
+
+/// A row of the chord chart: up to 4 bars, labelled when it starts an
+/// instrumental section (前奏 / 間奏 / 尾奏).
+public struct ChordRow: Equatable, Sendable {
+    public var bars: [Int]
+    public var label: String?
+    public var vocal: Bool
+}
+
+public enum ChordChart {
+    /// Bars from the beat grid (a bar starts on every `beatsPerBar`-th beat from the
+    /// downbeat), each with the chords that sound in it for more than a moment.
+    /// An intro before the first bar line is a bar of its own; silent bars at the end
+    /// are dropped.
+    public static func bars(_ chords: [ChordSegment], beats: [Double], downbeat: Int,
+                            beatsPerBar: Int = 4, duration: Double,
+                            singing: ((Double, Double) -> Double?)? = nil) -> [ChordBar] {
+        guard beats.count >= beatsPerBar * 2 else { return [] }
+        var starts: [Double] = []
+        var i = ((downbeat % beatsPerBar) + beatsPerBar) % beatsPerBar
+        while i < beats.count { starts.append(beats[i]); i += beatsPerBar }
+        if starts.count >= 2, let last = starts.last {  // past the last beat: same bar length
+            let len = last - starts[starts.count - 2]
+            var t = last + len
+            while len > 0.2 && t < duration - 0.5 * len { starts.append(t); t += len }
+        }
+        if let first = starts.first, first > 0.5 { starts.insert(0, at: 0) }
+        var out: [ChordBar] = []
+        for (k, t) in starts.enumerated() {
+            let end = k + 1 < starts.count ? starts[k + 1] : max(t, duration)
+            guard end > t else { continue }
+            var names: [String] = []
+            for c in chords where c.root >= 0 && c.t < end - 0.15 && c.t + c.d > t + 0.15 {
+                if names.last != c.name { names.append(c.name) }
+            }
+            // sung when at least a quarter of the bar has singing
+            let sung = singing?(t, end).map { $0 >= 0.25 } ?? true
+            out.append(ChordBar(t: t, end: end, chords: names, vocal: sung))
+        }
+        while let last = out.last, last.chords.isEmpty { out.removeLast() }
+        return out
+    }
+
+    /// Rows of up to `perRow` bars. Two or more bars in a row without singing are an
+    /// instrumental section: 前奏 before the first sung bar, 尾奏 after the last,
+    /// 間奏 in between; a section always starts a new row. A single quiet bar inside
+    /// a verse (a breath, a pickup) stays with the verse.
+    public static func rows(_ bars: [ChordBar], perRow: Int = 4) -> [ChordRow] {
+        guard !bars.isEmpty else { return [] }
+        // section label per bar (nil = sung part)
+        var label = [String?](repeating: nil, count: bars.count)
+        let firstSung = bars.firstIndex { $0.vocal }
+        let lastSung = bars.lastIndex { $0.vocal }
+        var i = 0
+        while i < bars.count {
+            guard !bars[i].vocal else { i += 1; continue }
+            var e = i
+            while e + 1 < bars.count && !bars[e + 1].vocal { e += 1 }
+            let name: String
+            if firstSung == nil { name = "演奏" }
+            else if i < firstSung! { name = "前奏" }
+            else if e > lastSung! { name = "尾奏" }
+            else { name = "間奏" }
+            if e - i + 1 >= 2 || firstSung == nil || i < firstSung! || e > lastSung! {
+                for x in i...e { label[x] = name }
+            }
+            i = e + 1
+        }
+        var out: [ChordRow] = []
+        for k in bars.indices {
+            let newSection = k == 0 || label[k] != label[k - 1]
+            if newSection || out[out.count - 1].bars.count >= perRow {
+                out.append(ChordRow(bars: [k], label: newSection ? label[k] : nil, vocal: label[k] == nil))
+            } else {
+                out[out.count - 1].bars.append(k)
+            }
         }
         return out
     }

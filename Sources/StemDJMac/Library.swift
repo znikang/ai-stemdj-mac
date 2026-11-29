@@ -145,6 +145,12 @@ final class Library: ObservableObject {
 
     func chordsURL(_ s: Song) -> URL { dir(s).appendingPathComponent("chords.json") }
 
+    /// Beat grid from the drums (beats.json), for the chord chart's bars.
+    func beats(_ s: Song) -> BeatInfo? {
+        guard let d = try? Data(contentsOf: dir(s).appendingPathComponent("beats.json")) else { return nil }
+        return try? JSONDecoder().decode(BeatInfo.self, from: d)
+    }
+
     func chords(_ s: Song) -> SongChords? {
         guard let d = try? Data(contentsOf: chordsURL(s)) else { return nil }
         return try? JSONDecoder().decode(SongChords.self, from: d)
@@ -314,6 +320,7 @@ final class Library: ObservableObject {
             }
             let folder = dir(song)
             let out = chordsURL(song)
+            let vocalsFile = stemFiles(song)[kStemNames.firstIndex(of: "vocals") ?? 3]
             let result: SongChords = try await Task.detached(priority: .utility) {
                 var mix: StereoAudio?
                 for f in files where FileManager.default.fileExists(atPath: f.path) {
@@ -329,7 +336,12 @@ final class Library: ObservableObject {
                 guard let mix else { throw SeparationError.badModel("找不到分好的軌") }
                 let beats = (try? Data(contentsOf: folder.appendingPathComponent("beats.json")))
                     .flatMap { try? JSONDecoder().decode(BeatInfo.self, from: $0) }?.beats
-                let r = try model.recognize(mix, beats: beats)
+                var r = try model.recognize(mix, beats: beats)
+                // where there is singing (intros / interludes / outros in the chart)
+                if FileManager.default.fileExists(atPath: vocalsFile.path), let v = try? AudioIO.decode(vocalsFile) {
+                    r.vocalHop = 0.1
+                    r.vocal = ChordRecognizer.vocalActivity(v, hop: 0.1)
+                }
                 let enc = JSONEncoder()
                 enc.outputFormatting = [.withoutEscapingSlashes]
                 try enc.encode(r).write(to: out)

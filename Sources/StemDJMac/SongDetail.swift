@@ -60,6 +60,7 @@ private struct DoneView: View {
                             StemRow(index: i, peaks: peaks[i])
                         }
                     }
+                    ChordPane(song: song)
                     LyricsPane(song: song)
                     if let e = player.error { Text(e).foregroundStyle(.red) }
                 }
@@ -171,16 +172,13 @@ private struct LyricsPane: View {
     @EnvironmentObject var player: PlayerModel
     let song: Song
     @State private var lyrics: SongLyricsOut?
-    @State private var chords: SongChords?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("歌詞").font(.headline)
-                if let k = chords?.key { Text("調性 \(k.name)").font(.headline).foregroundStyle(kStemColors[2]) }
                 Text(sourceText).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                chordButton
                 if song.lyrics != "pending" {
                     Button(lyrics == nil ? "找歌詞" : "重新對時間") { library.redoLyrics(song) }
                 }
@@ -188,7 +186,7 @@ private struct LyricsPane: View {
             if let l = lyrics, !l.lines.isEmpty {
                 let ms = Int(player.position * 1000)
                 let cur = l.lines.lastIndex(where: { $0.t <= ms })
-                VStack(alignment: .leading, spacing: chords == nil ? 8 : 18) {  // room for the chord row
+                VStack(alignment: .leading, spacing: 8) {
                     ForEach(window(l, cur), id: \.self) { i in
                         line(l, i, now: ms, current: i == cur)
                             .onTapGesture { player.seek(to: Double(l.lines[i].t) / 1000) }
@@ -200,62 +198,9 @@ private struct LyricsPane: View {
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
-        .onAppear { lyrics = library.lyrics(song); chords = library.chords(song) }
+        .onAppear { lyrics = library.lyrics(song) }
         .onChange(of: song.lyrics) { _, _ in lyrics = library.lyrics(song) }
-        .onChange(of: song.chords) { _, _ in chords = library.chords(song) }
-        .onChange(of: song.id) { _, _ in lyrics = library.lyrics(song); chords = library.chords(song) }
-    }
-
-    @ViewBuilder
-    private var chordButton: some View {
-        switch song.chords {
-        case .some("pending"), .some("want"):
-            ProgressView().controlSize(.small)
-            Text(library.chordsStatus[song.id] ?? "等著抓和弦…").font(.caption).foregroundStyle(.secondary)
-        default:
-            if let s = song.chords, s.hasPrefix("failed") {
-                Text("抓和弦失敗：\(s.dropFirst(8))").font(.caption).foregroundStyle(.red).lineLimit(1)
-            }
-            Button(chords == nil ? "抓和弦" : "重抓和弦") { library.redoChords(song) }
-                .disabled(song.status != .done)
-        }
-    }
-
-    /// Line `i` as characters with the chords that start on them (pauses get chord cells of their own).
-    private func sheet(_ l: SongLyricsOut, _ i: Int) -> [SheetCell] {
-        guard let c = chords else { return [] }
-        let end = i + 1 < l.lines.count ? l.lines[i + 1].t : Int.max / 2
-        return ChordSheet.cells(words: l.lines[i].words, from: l.lines[i].t, to: end, chords: c.chords)
-    }
-
-    /// Minimum widths (pt, 0 = natural) so a chord name never runs into the next one:
-    /// a character carrying a chord is widened only when the next chord would start
-    /// under its name; pause cells are as wide as their chord name.
-    private func widths(_ cells: [SheetCell], fontSize: CGFloat) -> [CGFloat] {
-        func label(_ name: String) -> CGFloat { CGFloat(name.count) * 8.5 + 10 }
-        func glyph(_ c: SheetCell) -> CGFloat {
-            if c.isGap { return label(c.chord ?? "") }
-            if c.text == " " { return fontSize * 0.3 }
-            return (c.text.unicodeScalars.first?.value ?? 0) < 0x2E80 ? fontSize * 0.6 : fontSize
-        }
-        let base = cells.map(glyph)
-        var w = cells.map { $0.isGap ? glyph($0) : 0 }
-        for k in cells.indices where !cells[k].isGap {
-            guard let name = cells[k].chord else { continue }
-            var room: CGFloat = 0
-            var m = k
-            repeat { room += base[m]; m += 1 } while m < cells.count && cells[m].chord == nil
-            if m < cells.count && room < label(name) { w[k] = base[k] + label(name) - room }
-        }
-        return w
-    }
-
-    /// Chord names of a line without word timing, in order.
-    private func chordsOfLine(_ l: SongLyricsOut, _ i: Int) -> String {
-        guard let c = chords else { return "" }
-        let t0 = Double(l.lines[i].t) / 1000
-        let t1 = i + 1 < l.lines.count ? Double(l.lines[i + 1].t) / 1000 : .infinity
-        return c.chords.filter { $0.root >= 0 && $0.t >= t0 - 0.05 && $0.t < t1 - 0.05 }.map(\.name).joined(separator: "   ")
+        .onChange(of: song.id) { _, _ in lyrics = library.lyrics(song) }
     }
 
     private var sourceText: String {
@@ -294,37 +239,7 @@ private struct LyricsPane: View {
     @ViewBuilder
     private func line(_ l: SongLyricsOut, _ i: Int, now: Int, current: Bool) -> some View {
         let ln = l.lines[i]
-        if chords != nil && !ln.words.isEmpty {
-            // Chords float above the characters they start on (like a songbook): the
-            // lyric keeps its own spacing, the chord names don't push it apart.
-            let cells = sheet(l, i)
-            let size: CGFloat = current ? 20 : 13
-            let w = widths(cells, fontSize: size)
-            WordFlow(spacing: 0, lineSpacing: 12) {
-                ForEach(Array(cells.enumerated()), id: \.offset) { k, c in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(" ").font(.callout.bold())
-                        Text(c.isGap ? " " : c.text)
-                            .font(current ? .title3.bold() : .body)
-                            .foregroundStyle(current ? (now >= c.t + c.d / 2 ? kStemColors[3] : .primary) : .secondary)
-                    }
-                    .frame(minWidth: w[k], alignment: .leading)
-                    .overlay(alignment: .topLeading) {
-                        if let ch = c.chord {
-                            Text(ch).font(.callout.bold()).foregroundStyle(kStemColors[2]).fixedSize()
-                        }
-                    }
-                }
-            }
-        } else if chords != nil {
-            VStack(alignment: .leading, spacing: 3) {
-                let names = chordsOfLine(l, i)
-                if !names.isEmpty { Text(names).font(.callout.bold()).foregroundStyle(kStemColors[2]) }
-                Text(ln.text)
-                    .font(current ? .title3.bold() : .body)
-                    .foregroundStyle(current ? .primary : .secondary)
-            }
-        } else if current && !ln.words.isEmpty {
+        if current && !ln.words.isEmpty {
             karaoke(ln, now: now).font(.title3.bold())
         } else {
             Text(ln.text)
@@ -362,4 +277,115 @@ struct WordFlow: Layout {
             row = max(row, s.height)
         }
     }
+}
+
+/// Chord chart by bars (4 beats a bar, from the drums' beat grid): the bar that
+/// plays now is lit; the lyric lines that start in each row are shown under it.
+private struct ChordPane: View {
+    @EnvironmentObject var library: Library
+    @EnvironmentObject var player: PlayerModel
+    let song: Song
+    @State private var chords: SongChords?
+    @State private var bars: [ChordBar] = []
+    @State private var rows: [ChordRow] = []
+    @State private var lyrics: SongLyricsOut?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("和弦").font(.headline)
+                if let k = chords?.key { Text("調性 \(k.name)").font(.headline).foregroundStyle(kStemColors[2]) }
+                Spacer()
+                chordButton
+            }
+            if !rows.isEmpty {
+                let cur = bars.lastIndex { $0.t <= player.position } ?? 0
+                let row = rows.firstIndex { $0.bars.contains(cur) } ?? 0
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(max(0, row - 1)...min(rows.count - 1, row + 3), id: \.self) { r in
+                        rowView(rows[r], current: cur)
+                    }
+                }
+            } else if let c = chords, !c.chords.isEmpty {
+                Text("這首沒有穩定的拍子，沒辦法分小節。").font(.callout).foregroundStyle(.secondary)
+            } else if song.chords == nil {
+                Text("還沒抓和弦，可以按「抓和弦」。").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+        .onAppear(perform: load)
+        .onChange(of: song.chords) { _, _ in load() }
+        .onChange(of: song.lyrics) { _, _ in load() }
+        .onChange(of: song.id) { _, _ in load() }
+    }
+
+    private func load() {
+        chords = library.chords(song)
+        lyrics = library.lyrics(song)
+        if let c = chords, let b = library.beats(song) {
+            bars = ChordChart.bars(c.chords, beats: b.beats, downbeat: b.downbeat, duration: song.duration,
+                                   singing: { c.singing(from: $0, to: $1) })
+        } else {
+            bars = []
+        }
+        rows = ChordChart.rows(bars)
+    }
+
+    private func rowView(_ row: ChordRow, current: Int) -> some View {
+        let idx = row.bars
+        let words = row.vocal ? lyricLines(from: bars[idx.first!].t, to: bars[idx.last!].end) : ""
+        return VStack(alignment: .leading, spacing: 3) {
+            if let label = row.label {
+                Text(label).font(.caption.bold()).foregroundStyle(.secondary)
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    .background(Capsule().fill(Color.secondary.opacity(0.15)))
+            }
+            HStack(spacing: 0) {
+                ForEach(idx, id: \.self) { i in
+                    let b = bars[i]
+                    Text(b.chords.isEmpty ? "—" : b.chords.joined(separator: "  "))
+                        .font(.title3.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .foregroundStyle(i == current ? Color.white : (b.chords.isEmpty ? Color.secondary : kStemColors[2]))
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .background(i == current ? kStemColors[2].opacity(0.85) : Color.clear)
+                        .overlay(alignment: .leading) { Rectangle().fill(Color.secondary.opacity(0.5)).frame(width: 1) }
+                        .contentShape(Rectangle())
+                        .onTapGesture { player.seek(to: b.t) }
+                }
+                ForEach(0..<max(0, 4 - idx.count), id: \.self) { _ in
+                    Color.clear.frame(maxWidth: .infinity, minHeight: 36)
+                }
+            }
+            .overlay(alignment: .trailing) { Rectangle().fill(Color.secondary.opacity(0.5)).frame(width: 1) }
+            if !words.isEmpty {
+                Text(words).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+
+    /// Lyric lines that start within [a, b).
+    private func lyricLines(from a: Double, to b: Double) -> String {
+        guard let l = lyrics else { return "" }
+        return l.lines.filter { Double($0.t) / 1000 >= a && Double($0.t) / 1000 < b }.map(\.text).joined(separator: "　")
+    }
+
+    @ViewBuilder
+    private var chordButton: some View {
+        switch song.chords {
+        case .some("pending"), .some("want"):
+            ProgressView().controlSize(.small)
+            Text(library.chordsStatus[song.id] ?? "等著抓和弦…").font(.caption).foregroundStyle(.secondary)
+        default:
+            if let s = song.chords, s.hasPrefix("failed") {
+                Text("抓和弦失敗：\(s.dropFirst(8))").font(.caption).foregroundStyle(.red).lineLimit(1)
+            }
+            Button(chords == nil ? "抓和弦" : "重抓和弦") { library.redoChords(song) }
+                .disabled(song.status != .done)
+        }
+    }
+
 }

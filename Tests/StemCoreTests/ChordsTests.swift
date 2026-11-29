@@ -154,3 +154,43 @@ final class ChordSheetTests: XCTestCase {
         XCTAssertEqual(cells.first { $0.text == "b" }?.chord, "G")
     }
 }
+
+final class ChordChartTests: XCTestCase {
+    private func seg(_ t: Double, _ d: Double, _ name: String) -> ChordSegment {
+        ChordSegment(t: t, d: d, root: 0, quality: "maj", name: name)
+    }
+
+    func testBarsFromBeats() {
+        // 120 BPM, downbeat on beat 0: bars every 2 s. C | C G | Am | F
+        let beats = stride(from: 0.0, to: 8.0, by: 0.5).map { $0 }
+        let chords = [seg(0, 3, "C"), seg(3, 1, "G"), seg(4, 2, "Am"), seg(6, 2, "F")]
+        let bars = ChordChart.bars(chords, beats: beats, downbeat: 0, duration: 8)
+        XCTAssertEqual(bars.map(\.chords), [["C"], ["C", "G"], ["Am"], ["F"]])
+        XCTAssertEqual(bars.map(\.t), [0, 2, 4, 6])
+    }
+
+    func testSections() {
+        // 2 bars intro, 4 sung, 1 quiet bar (a breath), 2 sung, 3 bars interlude, 2 sung, 2 outro
+        let sung = [false, false, true, true, true, true, false, true, true, false, false, false, true, true, false, false]
+        let bars = sung.enumerated().map { ChordBar(t: Double($0.offset) * 2, end: Double($0.offset + 1) * 2, chords: ["C"], vocal: $0.element) }
+        let rows = ChordChart.rows(bars)
+        XCTAssertEqual(rows.map(\.label), ["前奏", nil, nil, "間奏", nil, "尾奏"])
+        XCTAssertEqual(rows.map(\.bars), [[0, 1], [2, 3, 4, 5], [6, 7, 8], [9, 10, 11], [12, 13], [14, 15]])
+        XCTAssertEqual(rows.map(\.vocal), [false, true, true, false, true, false])
+    }
+
+    func testVocalActivity() {
+        // 1 s of singing, 1 s of quiet bleed (−40 dB), 1 s of singing
+        let sr = Int(AudioIO.sampleRate)
+        var l = [Float](repeating: 0, count: 3 * sr)
+        for i in 0..<(3 * sr) {
+            let amp: Float = (i >= sr && i < 2 * sr) ? 0.003 : 0.3
+            l[i] = amp * sin(Float(i) * 0.05)
+        }
+        let on = ChordRecognizer.vocalActivity(StereoAudio(left: l, right: l), hop: 0.1)
+        XCTAssertEqual(on.count, 30)
+        XCTAssertTrue(on[0..<10].allSatisfy { $0 })
+        XCTAssertTrue(on[11..<19].allSatisfy { !$0 })
+        XCTAssertTrue(on[20..<30].allSatisfy { $0 })
+    }
+}
