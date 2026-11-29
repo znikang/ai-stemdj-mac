@@ -41,7 +41,7 @@ jobs:
             --frames 256 --groups 4 --out /tmp/verify.mlpackage
           python scripts/verify_coreml.py --msst /tmp/msst --config /tmp/w/model.yaml --ckpt /tmp/w/model.ckpt \
             --model /tmp/verify.mlpackage --meta /tmp/verify.json --compute CPU_ONLY --fixtures /tmp/fixtures
-      - name: Convert the production model (trained chunk: 1151 frames = 13.35 s)
+      - name: "Convert the production model (trained chunk 1151 frames = 13.35 s)"
         run: |
           python scripts/convert_coreml.py --msst /tmp/msst --config /tmp/w/model.yaml --ckpt /tmp/w/model.ckpt \
             --frames 1151 --groups 4 --out /tmp/out/StemModel.mlpackage
