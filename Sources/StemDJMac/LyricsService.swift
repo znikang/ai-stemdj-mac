@@ -7,9 +7,10 @@ import WhisperKit
 ///   2. Whisper on the separated vocals -> what is sung, with word timestamps
 ///   3. LRCLIB text aligned to what was heard ("aligned"); a live or edited
 ///      version lines up because the timing comes from this recording
-///   4. no title known or LRCLIB has nothing: search with the first heard lines
-///      (LRCLIB, and Genius when a token is set) and check the guess against
-///      what was heard
+///   4. no title known or LRCLIB has nothing: search Genius with heard lines
+///      (Genius matches lyric text; LRCLIB only searches titles), take title and
+///      artist from it, get the lyrics from LRCLIB and check them against what
+///      was heard
 ///   5. still nothing: the recognised text itself ("whisper")
 final class LyricsService: @unchecked Sendable {
     /// Full large-v3: clearly better than the turbo variants on sung Japanese/Chinese.
@@ -125,12 +126,10 @@ final class LyricsService: @unchecked Sendable {
         let snippets = [lines.dropFirst(start).prefix(2).joined(separator: " "), lines.prefix(2).joined(separator: " ")]
             .filter { !$0.isEmpty }
         var candidates: [LrcHit] = []
+        var tried = Set<String>()
         for s in snippets {
-            candidates += await LrcLib.search(q: String(s.prefix(60)))
-            if let token = UserDefaults.standard.string(forKey: "geniusToken"), !token.isEmpty {
-                for (title, artist) in await geniusSearch(String(s.prefix(60)), token: token).prefix(3) {
-                    if let h = await LrcLib.find(SongTags(title: title, artist: artist, album: "", duration: duration)) { candidates.append(h) }
-                }
+            for (title, artist) in await geniusSearch(String(s.prefix(60))).prefix(4) where tried.insert("\(title)|\(artist)").inserted {
+                candidates += await LrcLib.search(title: title, artist: artist)
             }
         }
         // Keep the candidate whose lyrics best contain what was heard.
@@ -142,14 +141,20 @@ final class LyricsService: @unchecked Sendable {
     }
 
     /// Genius search matches lyric snippets; only title and artist are used.
-    private func geniusSearch(_ q: String, token: String) async -> [(String, String)] {
-        var c = URLComponents(string: "https://api.genius.com/search")!
+    /// With a token: the official API. Without: the lyric search genius.com's
+    /// own site uses (no key, unofficial, may change).
+    private func geniusSearch(_ q: String) async -> [(String, String)] {
+        let token = UserDefaults.standard.string(forKey: "geniusToken") ?? ""
+        var c = URLComponents(string: token.isEmpty ? "https://genius.com/api/search/lyric" : "https://api.genius.com/search")!
         c.queryItems = [URLQueryItem(name: "q", value: q)]
         var req = URLRequest(url: c.url!, timeoutInterval: 15)
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.setValue("StemDJ-Mac (https://github.com/znikang/ai-stemdj-mac)", forHTTPHeaderField: "User-Agent")
         guard let result = try? await URLSession.shared.data(for: req),
               let o = try? JSONSerialization.jsonObject(with: result.0) as? [String: Any],
-              let hits = (o["response"] as? [String: Any])?["hits"] as? [[String: Any]] else { return [] }
+              let resp = o["response"] as? [String: Any] else { return [] }
+        let hits = (resp["hits"] as? [[String: Any]])
+            ?? (resp["sections"] as? [[String: Any]])?.flatMap { ($0["hits"] as? [[String: Any]]) ?? [] } ?? []
         return hits.compactMap { h in
             guard let r = h["result"] as? [String: Any], let title = r["title"] as? String else { return nil }
             let artist = (r["primary_artist"] as? [String: Any])?["name"] as? String ?? ""

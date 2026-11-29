@@ -14,9 +14,11 @@ After a song is split, the app makes karaoke lyrics with per-word timing:
 3. The LRCLIB text is aligned to what was heard (per character for CJK, per
    word for Latin; traditional/simplified and kana folded), so live or edited
    versions line up. Lines Whisper missed fall back to the LRC times.
-4. No title or no LRCLIB match: the first heard lines are searched on LRCLIB
-   (and on Genius, if a token is set in Settings — only its title/artist are
-   used) and the guess is checked against the vocals.
+4. No title or no LRCLIB match: heard lines are searched on Genius (LRCLIB
+   only searches titles); its title/artist are used to get the lyrics from
+   LRCLIB, and the guess is checked against the vocals. A Genius API token in
+   Settings is optional; without one the search genius.com itself uses is
+   called (unofficial).
 5. Nothing found: the recognised text itself is used.
 
 The result (`lyrics.json`) is shown in the song view and sent to the phone
