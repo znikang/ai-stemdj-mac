@@ -12,7 +12,19 @@ cp "$BIN" "$APP/Contents/MacOS/StemDJMac"
 cp -R "$MODEL" "$APP/Contents/Resources/StemModel.mlpackage"
 cp "$META" "$APP/Contents/Resources/StemModel.json"
 cp Sources/CLame/COPYING "$APP/Contents/Resources/LAME-COPYING.txt"
-cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# App icon: built with Apple's own tools from Resources/AppIcon.png (the
+# committed .icns is the fallback if iconutil isn't there).
+ICONSET=$(mktemp -d)/AppIcon.iconset
+mkdir -p "$ICONSET"
+if command -v iconutil >/dev/null && command -v sips >/dev/null; then
+  for s in 16 32 128 256 512; do
+    sips -z $s $s Resources/AppIcon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s * 2)) $((s * 2)) Resources/AppIcon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+else
+  cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -36,4 +48,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 # Ad-hoc signature (no Apple developer account): macOS asks once to allow it.
 codesign --force --deep --sign - "$APP"
+# Finder / Dock cache icons by path: tell them this bundle changed.
+touch "$APP"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true
 echo "built $APP"
