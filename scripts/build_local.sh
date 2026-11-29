@@ -2,20 +2,17 @@
 # Builds StemDJ.app on your own Mac (no GitHub Actions needed).
 #   git clone https://github.com/znikang/ai-stemdj-mac && cd ai-stemdj-mac && scripts/build_local.sh
 # Needs Xcode or the Command Line Tools (xcode-select --install).
-# Model: downloaded with the GitHub CLI (brew install gh; gh auth login), or put
-# StemModel.mlpackage.zip + StemModel.json from the "models" release into Models/ yourself.
+# Model: downloaded from the public "models" release (~420 MB).
 #   --verify   also check the Swift pipeline against PyTorch (downloads another 420 MB)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v swift >/dev/null || { echo "需要 Xcode 或 Command Line Tools：xcode-select --install"; exit 1; }
 mkdir -p Models
-fetch() {  # fetch <asset...>
-  if command -v gh >/dev/null; then
-    (cd Models && gh release download models -R znikang/ai-stemdj-mac $(printf -- '-p %s ' "$@") --clobber)
-  else
-    echo "找不到 gh。請到 https://github.com/znikang/ai-stemdj-mac/releases/tag/models 下載：$*，放進 Models/ 後再執行一次。"
-    exit 1
-  fi
+fetch() {  # fetch <asset...>  (public release, plain curl)
+  for a in "$@"; do
+    echo "下載 $a …"
+    curl -fL --retry 3 -o "Models/$a" "https://github.com/znikang/ai-stemdj-mac/releases/download/models/$a"
+  done
 }
 if [ ! -d Models/StemModel.mlpackage ]; then
   [ -f Models/StemModel.mlpackage.zip ] && [ -f Models/StemModel.json ] || fetch StemModel.mlpackage.zip StemModel.json

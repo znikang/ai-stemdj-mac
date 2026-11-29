@@ -12,8 +12,8 @@ git clone https://github.com/znikang/ai-stemdj-mac && cd ai-stemdj-mac
 scripts/build_local.sh          # add --verify to also check against PyTorch
 open build/StemDJ.app
 ```
-Needs Xcode or the Command Line Tools, and the GitHub CLI (`brew install gh && gh auth login`)
-to fetch the model from the "models" release.
+Needs Xcode or the Command Line Tools (`xcode-select --install`). The model
+(~420 MB) is downloaded from the "models" release.
 
 ## Install a CI build
 Download `StemDJ-Mac.zip` from the **latest** release, unzip, move StemDJ to
