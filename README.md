@@ -6,7 +6,16 @@ audition them (mute / solo / volume) and export single stems, all stems, the
 instrumental or the current mix as MP3 (320 kbps) or WAV. Companion to the
 Android DJ app (znikang/ai-stemdj).
 
-## Install
+## Build on your Mac
+```
+git clone https://github.com/znikang/ai-stemdj-mac && cd ai-stemdj-mac
+scripts/build_local.sh          # add --verify to also check against PyTorch
+open build/StemDJ.app
+```
+Needs Xcode or the Command Line Tools, and the GitHub CLI (`brew install gh && gh auth login`)
+to fetch the model from the "models" release.
+
+## Install a CI build
 Download `StemDJ-Mac.zip` from the **latest** release, unzip, move StemDJ to
 Applications. The app is only ad-hoc signed: the first time, open it, then
 System Settings → Privacy & Security → "Open Anyway".
