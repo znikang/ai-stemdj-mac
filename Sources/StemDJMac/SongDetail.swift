@@ -188,7 +188,7 @@ private struct LyricsPane: View {
             if let l = lyrics, !l.lines.isEmpty {
                 let ms = Int(player.position * 1000)
                 let cur = l.lines.lastIndex(where: { $0.t <= ms })
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: chords == nil ? 8 : 18) {  // room for the chord row
                     ForEach(window(l, cur), id: \.self) { i in
                         line(l, i, now: ms, current: i == cur)
                             .onTapGesture { player.seek(to: Double(l.lines[i].t) / 1000) }
@@ -283,13 +283,13 @@ private struct LyricsPane: View {
         if chords != nil && !ln.words.isEmpty {
             // Chord names above the words they start on (like a guitar songbook).
             let marks = chordsOnWords(l, i)
-            WordFlow(spacing: 0, lineSpacing: 4) {
+            WordFlow(spacing: 1, lineSpacing: 12) {
                 ForEach(Array(ln.words.enumerated()), id: \.offset) { k, w in
                     let latin = (w.w.unicodeScalars.first?.value ?? 0) < 0x2E80
-                    VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 3) {
                         // A gap after each chord name: chords on neighbouring words don't run together ("B E", not "BE").
                         Text(marks[k] ?? " ").font(.callout.bold()).foregroundStyle(kStemColors[2])
-                            .padding(.trailing, marks[k] == nil ? 0 : 8)
+                            .padding(.trailing, marks[k] == nil ? 0 : 12)
                         Text(latin ? w.w + " " : w.w)
                             .font(current ? .title3.bold() : .body)
                             .foregroundStyle(current ? (now >= w.t + w.d / 2 ? kStemColors[3] : .primary) : .secondary)
@@ -297,7 +297,7 @@ private struct LyricsPane: View {
                 }
             }
         } else if chords != nil {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
                 let names = chordsOfLine(l, i)
                 if !names.isEmpty { Text(names).font(.callout.bold()).foregroundStyle(kStemColors[2]) }
                 Text(ln.text)
