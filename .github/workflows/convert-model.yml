@@ -1,0 +1,63 @@
+name: Convert BS-RoFormer SW to Core ML
+
+# Converts the checkpoint to a Core ML program (fp16) and publishes it as
+# release "models" (StemModel.mlpackage.zip + meta json + Swift test fixtures).
+# Weights: BS-RoFormer SW by jarredou, CC-BY-NC-SA-4.0 (non-commercial).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/convert-model.yml", "scripts/**"]
+
+permissions:
+  contents: write
+
+env:
+  MSST_COMMIT: 732b0d94ffa3b57ff9df60071b0a1fea160ef2b4
+  HF: https://huggingface.co/enerjazzer/BS-ROFO-SW-Fixed/resolve/main
+
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          git clone https://github.com/ZFTurbo/Music-Source-Separation-Training /tmp/msst
+          git -C /tmp/msst checkout $MSST_COMMIT
+          pip install torch==2.6.0 coremltools==9.0 "numpy<2.3" einops rotary-embedding-torch beartype pyyaml librosa soundfile
+      - name: Download checkpoint
+        run: |
+          mkdir -p /tmp/w
+          curl -fL --retry 3 -o /tmp/w/model.yaml "$HF/BS-Rofo-SW-Fixed.yaml"
+          curl -fL --retry 3 -o /tmp/w/model.ckpt "$HF/BS-Rofo-SW-Fixed.ckpt"
+      - name: Verify the conversion (short chunk, fits the runner's memory)
+        run: |
+          python scripts/convert_coreml.py --msst /tmp/msst --config /tmp/w/model.yaml --ckpt /tmp/w/model.ckpt \
+            --frames 256 --groups 4 --out /tmp/verify.mlpackage
+          python scripts/verify_coreml.py --msst /tmp/msst --config /tmp/w/model.yaml --ckpt /tmp/w/model.ckpt \
+            --model /tmp/verify.mlpackage --meta /tmp/verify.json --compute CPU_ONLY --fixtures /tmp/fixtures
+      - name: Convert the production model (trained chunk: 1151 frames = 13.35 s)
+        run: |
+          python scripts/convert_coreml.py --msst /tmp/msst --config /tmp/w/model.yaml --ckpt /tmp/w/model.ckpt \
+            --frames 1151 --groups 4 --out /tmp/out/StemModel.mlpackage
+          du -sh /tmp/out/StemModel.mlpackage
+      - name: Package
+        run: |
+          cd /tmp/out && ditto -c -k --keepParent StemModel.mlpackage StemModel.mlpackage.zip
+          cd /tmp/verify.mlpackage/.. && ditto -c -k --keepParent verify.mlpackage /tmp/out/VerifyModel.mlpackage.zip
+          cp /tmp/verify.json /tmp/out/VerifyModel.json
+          cd /tmp/fixtures && zip -q /tmp/out/fixtures.zip *
+          ls -lh /tmp/out
+      - name: Publish release "models"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view models >/dev/null 2>&1 || gh release create models --title "Models" \
+            --notes "BS-RoFormer SW (jarredou) converted to Core ML. Weights CC-BY-NC-SA-4.0: non-commercial use only."
+          gh release upload models /tmp/out/StemModel.mlpackage.zip /tmp/out/StemModel.json \
+            /tmp/out/VerifyModel.mlpackage.zip /tmp/out/VerifyModel.json /tmp/out/fixtures.zip --clobber
