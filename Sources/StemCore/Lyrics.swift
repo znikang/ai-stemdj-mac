@@ -237,19 +237,35 @@ public enum LyricsAligner {
         var lu: [(disp: String, key: String, line: Int)] = []
         for (li, l) in lines.enumerated() { for u in units(l) { lu.append((u.0, u.1, li)) } }
         // heard units, each with a time slice of its word
-        var hu: [(key: String, t: Double, d: Double)] = []
+        var heardUnits: [(key: String, t: Double, d: Double)] = []
         for w in heard {
             let us = units(w.text)
             guard !us.isEmpty else { continue }
             let step = max(0.01, (w.end - w.start) / Double(us.count))
-            for (k, u) in us.enumerated() { hu.append((u.1, w.start + Double(k) * step, step)) }
+            for (k, u) in us.enumerated() { heardUnits.append((u.1, w.start + Double(k) * step, step)) }
         }
+        // Whisper sometimes stamps a run of words with (nearly) the same time: tokens
+        // squeezed at the end of a segment. They carry no real timing; matching them
+        // piles whole lines onto one instant. Leave them out.
+        var keep = [Bool](repeating: true, count: heardUnits.count)
+        var a = 0
+        while a < heardUnits.count {
+            var e = a
+            while e + 1 < heardUnits.count && heardUnits[e + 1].t - heardUnits[e].t < 0.04 { e += 1 }
+            if e - a + 1 >= 3 { for x in a...e { keep[x] = false } }
+            a = e + 1
+        }
+        let hu = heardUnits.indices.filter { keep[$0] }.map { heardUnits[$0] }
         let n = lu.count, m = hu.count
-        var times = [Double?](repeating: nil, count: n)
-        var durs = [Double?](repeating: nil, count: n)
-        var matchedCount = 0
-        if n > 0 && m > 0 {
-            // DP: match = 0, substitute = 1, gap = 1 (cost), keep direction for backtrack
+
+        // Edit-distance alignment of lyric units to heard units. `allowed` (lyric
+        // unit, heard time) limits where a unit may match.
+        func match(_ allowed: ((Int, Double) -> Bool)?) -> (times: [Double?], durs: [Double?], count: Int) {
+            var times = [Double?](repeating: nil, count: n)
+            var durs = [Double?](repeating: nil, count: n)
+            var count = 0
+            guard n > 0 && m > 0 else { return (times, durs, 0) }
+            func same(_ i: Int, _ j: Int) -> Bool { lu[i].key == hu[j].key && (allowed?(i, hu[j].t) ?? true) }
             let W = m + 1
             var cost = [Int32](repeating: 0, count: (n + 1) * W)
             var dir = [UInt8](repeating: 0, count: (n + 1) * W)  // 0 diag, 1 up (skip lyric), 2 left (skip heard)
@@ -257,12 +273,13 @@ public enum LyricsAligner {
             for j in 1...m { cost[j] = Int32(j); dir[j] = 2 }
             for i in 1...n {
                 for j in 1...m {
-                    let same = lu[i - 1].key == hu[j - 1].key
-                    let d = cost[(i - 1) * W + j - 1] + (same ? 0 : 1)
+                    let d = cost[(i - 1) * W + j - 1] + (same(i - 1, j - 1) ? 0 : 1)
                     let u = cost[(i - 1) * W + j] + 1
                     let l = cost[i * W + j - 1] + 1
-                    if d <= u && d <= l { cost[i * W + j] = d; dir[i * W + j] = 0 }
-                    else if u <= l { cost[i * W + j] = u; dir[i * W + j] = 1 }
+                    // Ties go to skipping the lyric unit: a heard unit then matches the
+                    // earliest lyric unit it can (not a later repeat of the same word).
+                    if u <= d && u <= l { cost[i * W + j] = u; dir[i * W + j] = 1 }
+                    else if d <= l { cost[i * W + j] = d; dir[i * W + j] = 0 }
                     else { cost[i * W + j] = l; dir[i * W + j] = 2 }
                 }
             }
@@ -270,53 +287,47 @@ public enum LyricsAligner {
             while i > 0 && j > 0 {
                 switch dir[i * W + j] {
                 case 0:
-                    if lu[i - 1].key == hu[j - 1].key {
+                    if same(i - 1, j - 1) {
                         times[i - 1] = hu[j - 1].t
                         durs[i - 1] = hu[j - 1].d
-                        matchedCount += 1
+                        count += 1
                     }
                     i -= 1; j -= 1
                 case 1: i -= 1
                 default: j -= 1
                 }
             }
+            return (times, durs, count)
         }
-        // Whisper sometimes stamps a run of words with (nearly) the same time: tokens
-        // squeezed at the end of a segment. Matches there carry no real timing, and
-        // keeping them piles whole lines onto one instant. Drop them; they get filled.
-        var k0 = 0
-        while k0 < n {
-            guard let t0 = times[k0] else { k0 += 1; continue }
-            var e = k0
-            var last = t0
-            while e + 1 < n, let b = times[e + 1], b - last < 0.04 { last = b; e += 1 }
-            if e - k0 + 1 >= 3 {
-                for x in k0...e { times[x] = nil; durs[x] = nil }
-                matchedCount -= e - k0 + 1
-            }
-            k0 = e + 1
-        }
-        // With LRC line times: a match far outside its line's slot (a repeated chorus
-        // matched to the wrong repeat) is dropped too. The slot is shifted by the
-        // song's median offset between the LRC and the vocals.
+
+        var r = match(nil)
+        // With LRC line times, match again with each unit kept near its line's slot:
+        // repeated lyrics (a chorus) can otherwise match the wrong repeat. The slots
+        // move by the song's offset between the LRC and this recording: the most
+        // common one among the lines' first matches (a few wrong lines don't count).
         var lrcOffset = 0.0
         if let lt = lrcTimes, lt.count >= lines.count {
-            // (only plausible offsets count: a few wrong matches must not move the slots)
-            let offs = (0..<n).compactMap { k in times[k].map { $0 - Double(lt[lu[k].line]) / 1000 } }
-                .filter { abs($0) < 15 }.sorted()
-            if !offs.isEmpty { lrcOffset = offs[offs.count / 2] }
-            for k in 0..<n {
-                guard let t = times[k] else { continue }
+            let lineOff: [Double] = (0..<lines.count).compactMap { li in
+                (0..<n).filter { lu[$0].line == li }.compactMap { r.times[$0] }.min().map { $0 - Double(lt[li]) / 1000 }
+            }.filter { abs($0) < 15 }
+            if !lineOff.isEmpty {
+                let best = lineOff.max { c1, c2 in
+                    lineOff.filter { abs($0 - c1) <= 1 }.count < lineOff.filter { abs($0 - c2) <= 1 }.count
+                }!
+                let near = lineOff.filter { abs($0 - best) <= 1 }.sorted()
+                lrcOffset = near[near.count / 2]
+            }
+            let off = lrcOffset
+            r = match { k, t in
                 let li = lu[k].line
-                let start = Double(lt[li]) / 1000 + lrcOffset
-                let end = (li + 1 < lt.count ? Double(lt[li + 1]) / 1000 : start + 15) + lrcOffset
-                if t < start - 3 || t > end + 3 {
-                    times[k] = nil
-                    durs[k] = nil
-                    matchedCount -= 1
-                }
+                let start = Double(lt[li]) / 1000 + off
+                let end = (li + 1 < lt.count ? Double(lt[li + 1]) / 1000 : Double(lt[li]) / 1000 + 20) + off
+                return t >= start - 4 && t <= end + 4
             }
         }
+        var times = r.times
+        let durs = r.durs
+        let matchedCount = r.count
 
         // Fill unmatched units: a line with no match at all goes to its LRC time
         // (when there is one); otherwise interpolate between matched neighbours

@@ -79,4 +79,15 @@ final class LyricsTests: XCTestCase {
         let r = LyricsAligner.align(lines: ["さよなら", "愛してる", "さよなら", "愛してる"], lrcTimes: [5000, 20000, 60000, 75000], heard: heard)
         XCTAssertEqual(r.lines.map(\.t), [5000, 20000, 60000, 75000])
     }
+
+    /// An LRC a few seconds off everywhere: every line still matches its own vocals.
+    func testUniformLrcOffsetKeepsMatches() {
+        var heard: [HeardWord] = []
+        for (text, t) in [("あいうえお", 14.0), ("かきくけこ", 24.5), ("さしすせそ", 33.0)] {
+            for (i, c) in text.enumerated() { heard.append(HeardWord(text: String(c), start: t + Double(i) * 0.5, end: t + 0.4 + Double(i) * 0.5)) }
+        }
+        let r = LyricsAligner.align(lines: ["あいうえお", "かきくけこ", "さしすせそ"], lrcTimes: [10000, 20000, 30000], heard: heard)
+        XCTAssertEqual(r.matched, 1, accuracy: 1e-9)
+        XCTAssertEqual(r.lines.map(\.t), [14000, 24500, 33000])
+    }
 }
