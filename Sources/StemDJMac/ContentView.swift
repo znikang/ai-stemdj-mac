@@ -19,6 +19,11 @@ struct ContentView: View {
                     ToolbarItem {
                         Button { importing = true } label: { Label("加入歌曲", systemImage: "plus") }
                     }
+                    ToolbarItem {
+                        Toggle(isOn: $library.chordsEnabled) { Label("抓和弦", systemImage: "music.quarternote.3") }
+                            .toggleStyle(.button)
+                            .help(library.chordsEnabled ? "分完順便抓和弦（開）" : "分完順便抓和弦（關）")
+                    }
                     if library.hasWork {
                         ToolbarItem {
                             Button { library.cancelAll() } label: { Label("全部停止", systemImage: "stop.circle") }

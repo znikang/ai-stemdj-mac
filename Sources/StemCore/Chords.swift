@@ -1,0 +1,253 @@
+import CBeats
+import CoreML
+import Foundation
+
+/// One chord of a song (chords.json in the song folder, also sent to the phones).
+public struct ChordSegment: Codable, Equatable, Sendable {
+    public var t: Double       // start, seconds
+    public var d: Double       // duration, seconds
+    public var root: Int       // 0 = C … 11 = B, -1 = no chord
+    public var quality: String // BTC quality: maj, min, 7, maj7, min7, sus4, … ("" for no chord)
+    public var name: String    // as shown: "C#m7", "Bb", "" for no chord
+}
+
+public struct SongKey: Codable, Equatable, Sendable {
+    public var tonic: Int      // 0 = C … 11 = B
+    public var minor: Bool
+    public var name: String    // "Am", "Eb"
+}
+
+public struct SongChords: Codable, Equatable, Sendable {
+    public var source = "btc"
+    public var key: SongKey?
+    public var chords: [ChordSegment]
+    public init(key: SongKey?, chords: [ChordSegment]) {
+        self.key = key
+        self.chords = chords
+    }
+
+    /// Index of the chord at `seconds`.
+    public func index(at seconds: Double) -> Int? {
+        chords.lastIndex { $0.t <= seconds }
+    }
+}
+
+/// BTC chord recognition (Park et al., ISMIR 2019, MIT licence) on Core ML:
+/// log-CQT features (C++, same numbers as librosa) -> 170 chord classes per
+/// 10/108 s frame -> one chord per beat -> merged segments + the key.
+public final class ChordRecognizer: @unchecked Sendable {  // MLModel prediction is thread-safe
+    public static let timestep = 108
+    public static let bins = 144
+    public static let classes = 170
+    let model: MLModel
+    let mean: Float
+    let std: Float
+
+    public init(modelURL: URL, computeUnits: MLComputeUnits = .all) throws {
+        let cfg = MLModelConfiguration()
+        cfg.computeUnits = computeUnits
+        model = try MLModel(contentsOf: modelURL, configuration: cfg)
+        let meta = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String] ?? [:]
+        mean = Float(meta["mean"] ?? "") ?? -2.2279879
+        std = Float(meta["std"] ?? "") ?? 1.7191329
+    }
+
+    /// Chords of `audio` (the harmonic stems mixed: no vocals, no drums), one per beat when `beats` is given.
+    public func recognize(_ audio: StereoAudio, beats: [Double]?) throws -> SongChords {
+        let n = audio.count
+        var mono = [Float](repeating: 0, count: n)
+        for i in 0..<n { mono[i] = 0.5 * (audio.left[i] + audio.right[i]) }
+        let logp = try frameLogProbs(mono, sampleRate: AudioIO.sampleRate)
+        let segs = Self.segments(logp, beats: beats, duration: Double(n) / AudioIO.sampleRate)
+        return Self.named(segs)
+    }
+
+    /// log-softmax per frame, frames x 170.
+    func frameLogProbs(_ mono: [Float], sampleRate: Double) throws -> [[Float]] {
+        let frames = Int(stemdj_chord_feature_frames(Int64(mono.count), sampleRate))
+        guard frames > 0 else { return [] }
+        var feat = [Float](repeating: 0, count: frames * Self.bins)
+        _ = mono.withUnsafeBufferPointer { m in
+            feat.withUnsafeMutableBufferPointer { f in
+                stemdj_chord_features(m.baseAddress, Int64(mono.count), sampleRate, f.baseAddress, Int32(frames))
+            }
+        }
+        let T = Self.timestep, B = Self.bins, C = Self.classes
+        let input = try MLMultiArray(shape: [1, NSNumber(value: T), NSNumber(value: B)], dataType: .float32)
+        var out: [[Float]] = []
+        out.reserveCapacity(frames)
+        var start = 0
+        while start < frames {
+            // One 108-frame window (= one 10 s chunk), zero-padded at the end like BTC.
+            let p = input.dataPointer.bindMemory(to: Float.self, capacity: T * B)
+            for i in 0..<T {
+                let src = start + i
+                for b in 0..<B {
+                    let v: Float = src < frames ? (feat[src * B + b] - mean) / std : 0
+                    p[i * B + b] = v
+                }
+            }
+            let res = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["feature": input]))
+            guard let logits = res.featureValue(for: "logits")?.multiArrayValue else { break }
+            let s1 = logits.strides[1].intValue, s2 = logits.strides[2].intValue
+            let lp = logits.dataPointer.bindMemory(to: Float.self, capacity: logits.count)
+            for i in 0..<min(T, frames - start) {
+                var row = [Float](repeating: 0, count: C)
+                var mx = -Float.greatestFiniteMagnitude
+                for c in 0..<C { row[c] = lp[i * s1 + c * s2]; mx = max(mx, row[c]) }
+                var sum: Float = 0
+                for c in 0..<C { sum += exp(row[c] - mx) }
+                let lse = mx + log(sum)
+                for c in 0..<C { row[c] -= lse }
+                out.append(row)
+            }
+            start += T
+        }
+        return out
+    }
+
+    // MARK: - pure functions (tested without the model)
+
+    /// Time of feature frame `i`: BTC computes the CQT per 10 s chunk, 108 frames each.
+    public static func frameTime(_ i: Int) -> Double {
+        Double(i / timestep) * 10.0 + Double(i % timestep) * 2048.0 / 22050.0
+    }
+
+    /// Class index -> (root, BTC quality); 168 = X (unknown), 169 = N (no chord).
+    public static func label(_ c: Int) -> (root: Int, quality: String) {
+        if c >= 168 { return (-1, c == 168 ? "X" : "N") }
+        return (c / 14, qualities[c % 14])
+    }
+
+    static let qualities = ["min", "maj", "dim", "aug", "min6", "maj6", "min7", "minmaj7", "maj7", "7", "dim7", "hdim7", "sus2", "sus4"]
+
+    /// One class per beat (sum of log-probabilities of its frames; per frame with a
+    /// short majority filter when there are no beats), equal neighbours merged,
+    /// unknown (X) folded into the chord before it.
+    public static func segments(_ logp: [[Float]], beats: [Double]?, duration: Double) -> [(t: Double, d: Double, c: Int)] {
+        guard !logp.isEmpty else { return [] }
+        var cells: [(t0: Double, t1: Double, c: Int)] = []
+        if let beats, beats.count >= 8 {
+            var bounds = [0.0] + beats.filter { $0 > 0.05 && $0 < duration - 0.05 } + [duration]
+            bounds = bounds.sorted()
+            var fi = 0
+            for j in 0..<(bounds.count - 1) {
+                let a = bounds[j], b = bounds[j + 1]
+                if b - a < 1e-3 { continue }
+                var acc = [Float](repeating: 0, count: classes)
+                var used = 0
+                while fi < logp.count && frameTime(fi) < b {
+                    if frameTime(fi) >= a {
+                        for c in 0..<classes { acc[c] += logp[fi][c] }
+                        used += 1
+                    }
+                    fi += 1
+                }
+                if used == 0 {  // beat shorter than a frame: take the nearest frame
+                    let k = min(logp.count - 1, max(0, Int(((a + b) / 2) / (10.0 / Double(timestep)))))
+                    acc = logp[k]
+                }
+                cells.append((a, b, argmax(acc)))
+            }
+        } else {
+            let raw = logp.map { argmax($0) }
+            for i in 0..<raw.count {
+                // majority of 5 frames (~0.46 s)
+                var votes: [Int: Int] = [:]
+                for k in max(0, i - 2)...min(raw.count - 1, i + 2) { votes[raw[k], default: 0] += 1 }
+                let c = votes.max { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }!.key
+                let t0 = frameTime(i)
+                let t1 = i + 1 < raw.count ? frameTime(i + 1) : duration
+                cells.append((t0, max(t0, t1), c))
+            }
+        }
+        // X -> previous chord; merge equal neighbours.
+        var out: [(t: Double, d: Double, c: Int)] = []
+        for cell in cells {
+            var c = cell.c
+            if c == 168 { c = out.last?.c ?? 169 }
+            if let last = out.last, last.c == c {
+                out[out.count - 1].d = cell.t1 - last.t
+            } else {
+                out.append((cell.t0, cell.t1 - cell.t0, c))
+            }
+        }
+        return out
+    }
+
+    static func argmax(_ v: [Float]) -> Int {
+        var best = 0
+        for i in 1..<v.count where v[i] > v[best] { best = i }
+        return best
+    }
+
+    /// Chord tones (semitones from the root) of a BTC quality.
+    static let tones: [String: [Int]] = [
+        "min": [0, 3, 7], "maj": [0, 4, 7], "dim": [0, 3, 6], "aug": [0, 4, 8],
+        "min6": [0, 3, 7, 9], "maj6": [0, 4, 7, 9], "min7": [0, 3, 7, 10], "minmaj7": [0, 3, 7, 11],
+        "maj7": [0, 4, 7, 11], "7": [0, 4, 7, 10], "dim7": [0, 3, 6, 9], "hdim7": [0, 3, 6, 10],
+        "sus2": [0, 2, 7], "sus4": [0, 5, 7],
+    ]
+
+    /// Key from the chord tones weighted by duration (Krumhansl–Kessler profiles).
+    public static func key(_ segs: [(t: Double, d: Double, c: Int)]) -> SongKey? {
+        var pc = [Double](repeating: 0, count: 12)
+        for s in segs {
+            let (root, q) = label(s.c)
+            guard root >= 0, let iv = tones[q] else { continue }
+            for (k, i) in iv.enumerated() { pc[(root + i) % 12] += s.d * (k == 0 ? 1.5 : 1.0) }
+        }
+        guard pc.reduce(0, +) > 0 else { return nil }
+        let major = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+        let minor = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+        func corr(_ a: [Double], _ b: [Double]) -> Double {
+            let ma = a.reduce(0, +) / 12, mb = b.reduce(0, +) / 12
+            var num = 0.0, da = 0.0, db = 0.0
+            for i in 0..<12 { num += (a[i] - ma) * (b[i] - mb); da += (a[i] - ma) * (a[i] - ma); db += (b[i] - mb) * (b[i] - mb) }
+            return num / max(1e-12, (da * db).squareRoot())
+        }
+        var best = (score: -2.0, tonic: 0, minor: false)
+        for tonic in 0..<12 {
+            let rotated = (0..<12).map { pc[($0 + tonic) % 12] }
+            let a = corr(rotated, major), b = corr(rotated, minor)
+            if a > best.score { best = (a, tonic, false) }
+            if b > best.score { best = (b, tonic, true) }
+        }
+        let flats = usesFlats(tonic: best.tonic, minor: best.minor)
+        return SongKey(tonic: best.tonic, minor: best.minor, name: noteName(best.tonic, flats: flats) + (best.minor ? "m" : ""))
+    }
+
+    /// Keys written with flats (F, Bb, Eb … / Dm, Gm, Cm …).
+    static func usesFlats(tonic: Int, minor: Bool) -> Bool {
+        let major = minor ? (tonic + 3) % 12 : tonic  // relative major
+        return [5, 10, 3, 8, 1].contains(major)  // F Bb Eb Ab Db (F# stays sharp)
+    }
+
+    static func noteName(_ pc: Int, flats: Bool) -> String {
+        (flats ? ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+               : ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"])[((pc % 12) + 12) % 12]
+    }
+
+    static let suffix: [String: String] = [
+        "maj": "", "min": "m", "dim": "dim", "aug": "aug", "min6": "m6", "maj6": "6", "min7": "m7",
+        "minmaj7": "mM7", "maj7": "maj7", "7": "7", "dim7": "dim7", "hdim7": "m7b5", "sus2": "sus2", "sus4": "sus4",
+    ]
+
+    /// Display name of class `c`, spelled for the key.
+    public static func name(_ c: Int, flats: Bool) -> String {
+        let (root, q) = label(c)
+        guard root >= 0 else { return "" }
+        return noteName(root, flats: flats) + (suffix[q] ?? q)
+    }
+
+    public static func named(_ segs: [(t: Double, d: Double, c: Int)]) -> SongChords {
+        let k = key(segs)
+        let flats = k.map { usesFlats(tonic: $0.tonic, minor: $0.minor) } ?? false
+        let chords = segs.map { s -> ChordSegment in
+            let (root, q) = label(s.c)
+            return ChordSegment(t: (s.t * 1000).rounded() / 1000, d: (s.d * 1000).rounded() / 1000,
+                                root: root, quality: root >= 0 ? q : "", name: name(s.c, flats: flats))
+        }
+        return SongChords(key: k, chords: chords)
+    }
+}

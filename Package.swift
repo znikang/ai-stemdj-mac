@@ -39,7 +39,8 @@ let package = Package(
         ),
         // Command-line separator, used by CI to check the pipeline against PyTorch.
         .executableTarget(name: "stemsep", dependencies: ["StemCore"], path: "Sources/stemsep"),
-        .testTarget(name: "StemCoreTests", dependencies: ["StemCore"], path: "Tests/StemCoreTests"),
+        .testTarget(name: "StemCoreTests", dependencies: ["StemCore"], path: "Tests/StemCoreTests",
+                    exclude: ["chord_fixture.json"]),
     ],
     cxxLanguageStandard: .cxx17
 )

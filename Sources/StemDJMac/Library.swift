@@ -34,6 +34,10 @@ struct Song: Identifiable, Codable, Equatable {
     var lyrics: String?
     /// Average tempo from the drums stem; nil = not analysed (yet) or no steady beat.
     var bpm: Double?
+    /// nil = not asked for, "want" = in the queue, "pending", "done", "none", "failed: …"
+    var chords: String?
+    /// Key from the chords ("Am", "Eb"), once chords are done.
+    var key: String?
 }
 
 /// Songs, the separation queue and where everything lives on disk:
@@ -45,6 +49,11 @@ final class Library: ObservableObject {
     @Published var lyricsStatus: [String: String] = [:]   // song id -> what is happening now
     @Published var lyricsEnabled: Bool = UserDefaults.standard.object(forKey: "lyricsEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(lyricsEnabled, forKey: "lyricsEnabled") }
+    }
+    @Published var chordsStatus: [String: String] = [:]   // song id -> what is happening now
+    /// Chords after separating (the 「抓和弦」 toggle next to 加入歌曲, also in Settings).
+    @Published var chordsEnabled: Bool = UserDefaults.standard.object(forKey: "chordsEnabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(chordsEnabled, forKey: "chordsEnabled") }
     }
     @Published var computeUnits: String = UserDefaults.standard.string(forKey: "computeUnits") ?? "all" {
         didSet {
@@ -59,6 +68,8 @@ final class Library: ObservableObject {
     private let cancels = CancelSet()
     private let lyricsService = LyricsService()
     private var lyricsWorker: Task<Void, Never>?
+    private var chordsWorker: Task<Void, Never>?
+    private var chordModel: ChordRecognizer?
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -68,8 +79,10 @@ final class Library: ObservableObject {
         // Anything interrupted last time goes back into the queue.
         for i in songs.indices where songs[i].status.isBusy { songs[i].status = .queued }
         for i in songs.indices where songs[i].lyrics == "pending" { songs[i].lyrics = nil }
+        for i in songs.indices where songs[i].chords == "pending" { songs[i].chords = "want" }
         runQueue()
         runLyricsQueue()
+        runChordsQueue()
         backfillBpm()
     }
 
@@ -128,6 +141,20 @@ final class Library: ObservableObject {
     func lyrics(_ s: Song) -> SongLyricsOut? {
         guard let d = try? Data(contentsOf: lyricsURL(s)) else { return nil }
         return try? JSONDecoder().decode(SongLyricsOut.self, from: d)
+    }
+
+    func chordsURL(_ s: Song) -> URL { dir(s).appendingPathComponent("chords.json") }
+
+    func chords(_ s: Song) -> SongChords? {
+        guard let d = try? Data(contentsOf: chordsURL(s)) else { return nil }
+        return try? JSONDecoder().decode(SongChords.self, from: d)
+    }
+
+    /// 抓和弦 / 重抓和弦 for a separated song.
+    func redoChords(_ s: Song) {
+        guard songs.first(where: { $0.id == s.id })?.status == .done else { return }
+        update(s.id) { $0.chords = "want" }
+        runChordsQueue()
     }
 
     func redoLyrics(_ s: Song) {
@@ -192,8 +219,10 @@ final class Library: ObservableObject {
                 $0.separationSeconds = secs
                 $0.lyrics = nil
                 $0.bpm = bpm
+                if self.chordsEnabled { $0.chords = "want" }
             }
             runLyricsQueue()
+            runChordsQueue()
         } catch SeparationError.cancelled {
             if songs.contains(where: { $0.id == id }) { update(id) { $0.status = .failed("已取消") } }
         } catch {
@@ -259,6 +288,81 @@ final class Library: ObservableObject {
         }.value
         lyricsStatus[id] = nil
         if songs.contains(where: { $0.id == id }) { update(id) { $0.lyrics = result } }
+    }
+
+    // MARK: - chords (after separation, one song at a time; a few seconds each)
+
+    private func runChordsQueue() {
+        guard chordsWorker == nil else { return }
+        chordsWorker = Task { [weak self] in
+            while let self, let next = self.songs.last(where: { $0.status == .done && $0.chords == "want" }) {
+                await self.makeChords(next)
+            }
+            self?.chordsWorker = nil
+        }
+    }
+
+    private func makeChords(_ song: Song) async {
+        let id = song.id
+        update(id) { $0.chords = "pending" }
+        chordsStatus[id] = "抓和弦中…"
+        do {
+            let model = try await loadChordModel()
+            // The harmony without vocals and drums: bass, other, guitar, piano.
+            let files = ["bass", "other", "guitar", "piano"].compactMap { n in
+                kStemNames.firstIndex(of: n).map { stemFiles(song)[$0] }
+            }
+            let folder = dir(song)
+            let out = chordsURL(song)
+            let result: SongChords = try await Task.detached(priority: .utility) {
+                var mix: StereoAudio?
+                for f in files where FileManager.default.fileExists(atPath: f.path) {
+                    let a = try AudioIO.decode(f)
+                    if var m = mix {
+                        let n = min(m.count, a.count)
+                        for i in 0..<n { m.left[i] += a.left[i]; m.right[i] += a.right[i] }
+                        mix = m
+                    } else {
+                        mix = a
+                    }
+                }
+                guard let mix else { throw SeparationError.badModel("找不到分好的軌") }
+                let beats = (try? Data(contentsOf: folder.appendingPathComponent("beats.json")))
+                    .flatMap { try? JSONDecoder().decode(BeatInfo.self, from: $0) }?.beats
+                let r = try model.recognize(mix, beats: beats)
+                let enc = JSONEncoder()
+                enc.outputFormatting = [.withoutEscapingSlashes]
+                try enc.encode(r).write(to: out)
+                return r
+            }.value
+            let any = result.chords.contains { $0.root >= 0 }
+            if songs.contains(where: { $0.id == id }) {
+                update(id) { $0.chords = any ? "done" : "none"; $0.key = result.key?.name }
+            }
+        } catch {
+            if songs.contains(where: { $0.id == id }) { update(id) { $0.chords = "failed: \(error.localizedDescription)" } }
+        }
+        chordsStatus[id] = nil
+    }
+
+    private func loadChordModel() async throws -> ChordRecognizer {
+        if let m = chordModel { return m }
+        guard let pkg = Self.chordModelPackage() else { throw SeparationError.badModel("找不到 ChordModel.mlpackage") }
+        let cache = root.appendingPathComponent("model", isDirectory: true)
+        let m = try await Task.detached(priority: .userInitiated) { () throws -> ChordRecognizer in
+            try ChordRecognizer(modelURL: try Separator.compiledModel(pkg, cacheDir: cache))
+        }.value
+        chordModel = m
+        return m
+    }
+
+    /// Bundled chord model (StemDJ.app/Contents/Resources) or Resources/ChordModel.mlpackage in the source tree.
+    static func chordModelPackage() -> URL? {
+        var candidates: [URL] = []
+        if let env = ProcessInfo.processInfo.environment["STEMDJ_CHORD_MODEL"] { candidates.append(URL(fileURLWithPath: env)) }
+        if let r = Bundle.main.resourceURL { candidates.append(r.appendingPathComponent("ChordModel.mlpackage")) }
+        candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/ChordModel.mlpackage"))
+        return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     private func loadSeparator() async throws -> Separator {

@@ -11,8 +11,10 @@ import StemCore
 ///   GET  /jobs/<id>                    -> {"status","progress","error","stems"}
 ///   GET  /jobs/<id>/stems/<stem>       -> 16-bit stereo WAV
 ///   GET  /jobs/<id>/lyrics             -> lyrics JSON (202 while Whisper runs, 404 none)
+///   GET  /jobs/<id>/chords             -> chords JSON {"key","chords":[{t,d,root,quality,name}]}
+///                                         (202 while it runs, 404 none / not asked for)
 ///   GET  /songs                        -> every song in this Mac's library:
-///        [{"id","title","status","progress","duration","bpm","lyrics","addedAt"}]
+///        [{"id","title","status","progress","duration","bpm","lyrics","chords","key","addedAt"}]
 ///        ("done" ones download with /jobs/<id>/stems/<stem>, no upload needed)
 ///   POST /songs/<id>/separate          -> separate again / retry a failed one
 /// Everything except /info and /pair needs `Authorization: Bearer <token>`.
@@ -129,6 +131,8 @@ final class RemoteServer: ObservableObject {
                 if let b = s.bpm { o["bpm"] = b }
                 o["lyrics"] = s.lyrics == nil || s.lyrics == "pending" ? "pending"
                     : FileManager.default.fileExists(atPath: library.lyricsURL(s).path) ? "ready" : "none"
+                o["chords"] = chordState(s)
+                if let k = s.key { o["key"] = k }
                 return o
             }
             return .jsonArray(200, list)
@@ -172,6 +176,8 @@ final class RemoteServer: ObservableObject {
                     // lyrics: "pending" while Whisper runs; the phone polls /lyrics until ready
                     o["lyrics"] = song.lyrics == nil || song.lyrics == "pending" ? "pending"
                         : FileManager.default.fileExists(atPath: library.lyricsURL(song).path) ? "ready" : "none"
+                    o["chords"] = chordState(song)
+                    if let k = song.key { o["key"] = k }
                 case .failed(let m): o["status"] = "failed"; o["error"] = m
                 }
                 return .json(200, o)
@@ -194,8 +200,21 @@ final class RemoteServer: ObservableObject {
                 }
                 return HTTPResponse(status: 200, contentType: "application/json", body: data)
             }
+            if parts.count == 3, parts[2] == "chords" {
+                guard let data = try? Data(contentsOf: library.chordsURL(song)) else {
+                    if chordState(song) == "pending" { return .json(202, ["status": "pending"]) }
+                    return .json(404, ["error": "沒有和弦"])
+                }
+                return HTTPResponse(status: 200, contentType: "application/json", body: data)
+            }
         }
         return .json(404, ["error": "unknown path"])
+    }
+
+    /// "ready", "pending" (queued / running), "none" (not asked for, or nothing found).
+    private func chordState(_ s: Song) -> String {
+        if FileManager.default.fileExists(atPath: library.chordsURL(s).path) && s.chords != "pending" && s.chords != "want" { return "ready" }
+        return s.chords == "want" || s.chords == "pending" ? "pending" : "none"
     }
 
     private func sanitize(_ s: String) -> String {

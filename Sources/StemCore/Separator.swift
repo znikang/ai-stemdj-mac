@@ -69,13 +69,14 @@ public final class Separator {
     public static func compiledModel(_ package: URL, cacheDir dir: URL) throws -> URL {
         let attrs = try FileManager.default.attributesOfItem(atPath: package.appendingPathComponent("Manifest.json").path)
         let stamp = Int((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
-        let dest = dir.appendingPathComponent("StemModel-\(stamp).mlmodelc")
+        let name = package.deletingPathExtension().lastPathComponent
+        let dest = dir.appendingPathComponent("\(name)-\(stamp).mlmodelc")
         if FileManager.default.fileExists(atPath: dest.path) { return dest }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let tmp = try MLModel.compileModel(at: package)
         // drop older compiled versions
         for old in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        where old.lastPathComponent.hasPrefix("StemModel-") && old.pathExtension == "mlmodelc" {
+        where old.lastPathComponent.hasPrefix("\(name)-") && old.pathExtension == "mlmodelc" {
             try? FileManager.default.removeItem(at: old)
         }
         try FileManager.default.moveItem(at: tmp, to: dest)

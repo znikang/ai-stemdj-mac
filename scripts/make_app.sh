@@ -12,6 +12,8 @@ cp "$BIN" "$APP/Contents/MacOS/StemDJMac"
 cp -R "$MODEL" "$APP/Contents/Resources/StemModel.mlpackage"
 cp "$META" "$APP/Contents/Resources/StemModel.json"
 cp Sources/CLame/COPYING "$APP/Contents/Resources/LAME-COPYING.txt"
+cp -R Resources/ChordModel.mlpackage "$APP/Contents/Resources/ChordModel.mlpackage"
+cp Resources/BTC-LICENSE.txt "$APP/Contents/Resources/BTC-LICENSE.txt"
 # App icon: built with Apple's own tools from Resources/AppIcon.png (the
 # committed .icns is the fallback if iconutil isn't there).
 ICONSET=$(mktemp -d)/AppIcon.iconset
