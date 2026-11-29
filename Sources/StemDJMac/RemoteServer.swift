@@ -213,7 +213,7 @@ final class RemoteServer: ObservableObject {
 
     /// "ready", "pending" (queued / running), "none" (not asked for, or nothing found).
     private func chordState(_ s: Song) -> String {
-        if FileManager.default.fileExists(atPath: library.chordsURL(s).path) && s.chords != "pending" && s.chords != "want" { return "ready" }
+        if s.chords == "done", let library, FileManager.default.fileExists(atPath: library.chordsURL(s).path) { return "ready" }
         return s.chords == "want" || s.chords == "pending" ? "pending" : "none"
     }
 
