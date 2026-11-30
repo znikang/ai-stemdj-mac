@@ -26,8 +26,11 @@ public struct SongLyricsOut: Codable {
     public var artistName: String
     public var matched: Double      // share of lyric units found in the vocals (aligned only)
     public var lines: [LyricLineOut]
-    public init(source: String, trackName: String, artistName: String, matched: Double = 0, lines: [LyricLineOut]) {
+    /// Why LRCLIB's lyrics were not used (whisper only), for the label.
+    public var note: String?
+    public init(source: String, trackName: String, artistName: String, matched: Double = 0, lines: [LyricLineOut], note: String? = nil) {
         self.source = source; self.trackName = trackName; self.artistName = artistName; self.matched = matched; self.lines = lines
+        self.note = note
     }
 }
 

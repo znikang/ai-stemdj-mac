@@ -23,6 +23,8 @@ final class LyricsService: @unchecked Sendable {
         tags.duration = Double(vocals.count) / AudioIO.sampleRate
         status("找歌詞（LRCLIB）…")
         var hit = await LrcLib.find(tags)
+        let asked = [tags.artist, tags.title].filter { !$0.isEmpty }.joined(separator: " ")
+        var note: String? = hit == nil ? "LRCLIB 查不到「\(asked)」" : nil
 
         let heard: [(text: String, words: [HeardWord])]
         do {
@@ -34,10 +36,14 @@ final class LyricsService: @unchecked Sendable {
         let heardText = heard.map(\.text).joined(separator: " ")
 
         // A hit whose words were never sung is the wrong song (or a bad tag guess).
-        if let h = hit, !heard.isEmpty, LyricsAligner.similarity(lyricsText(h), heardText) < 0.2 { hit = nil }
+        if let h = hit, !heard.isEmpty, LyricsAligner.similarity(lyricsText(h), heardText) < 0.2 {
+            note = "LRCLIB 的「\(h.artistName) \(h.trackName)」和唱的對不上"
+            hit = nil
+        }
         if hit == nil, !heard.isEmpty {
             status("用聽到的歌詞反查歌名…")
             hit = await reverseLookup(heard: heard, heardText: heardText, duration: tags.duration)
+            if hit == nil { note = (note ?? "LRCLIB 查不到") + "，反查也沒找到" }
         }
 
         if let h = hit {
@@ -48,9 +54,12 @@ final class LyricsService: @unchecked Sendable {
             let times = synced.isEmpty ? nil : synced.map(\.0)
             if !heard.isEmpty {
                 let r = LyricsAligner.align(lines: lines, lrcTimes: times, heard: heard.flatMap(\.words))
-                if r.matched >= 0.3 {
+                // With LRC line times a weak match falls back to them; plain LRCLIB text
+                // (no times) is still the right text, so keep it unless almost nothing matched.
+                if r.matched >= 0.3 || (times == nil && r.matched >= 0.1) {
                     return SongLyricsOut(source: "aligned", trackName: h.trackName, artistName: h.artistName, matched: r.matched, lines: r.lines)
                 }
+                note = "LRCLIB 的歌詞幾乎對不上唱的（\(Int(r.matched * 100))%）"
             }
             if let times {
                 return SongLyricsOut(source: "lrclib", trackName: h.trackName, artistName: h.artistName,
@@ -59,7 +68,7 @@ final class LyricsService: @unchecked Sendable {
         }
         guard !heard.isEmpty else { return nil }
         return SongLyricsOut(source: "whisper", trackName: tags.title, artistName: tags.artist,
-                             lines: LyricsAligner.linesFromWhisper(heard))
+                             lines: LyricsAligner.linesFromWhisper(heard), note: note)
     }
 
     // MARK: - Whisper
