@@ -18,25 +18,57 @@ final class LyricsService: @unchecked Sendable {
     static let model = "openai_whisper-large-v3_947MB"
     private var whisper: WhisperKit?
 
-    func makeLyrics(source: URL, vocals: StereoAudio, status: @escaping @Sendable (String) -> Void) async -> SongLyricsOut? {
+    /// What Whisper heard, kept in the song folder so picking other lyrics by hand
+    /// only re-times them (no second transcription).
+    struct HeardLine: Codable { var text: String; var words: [HeardWord] }
+
+    /// `picked`: lyrics chosen by hand (search) instead of looking them up.
+    func makeLyrics(source: URL, vocals: StereoAudio, picked: LrcHit? = nil, heardCache: URL? = nil,
+                    status: @escaping @Sendable (String) -> Void) async -> SongLyricsOut? {
         var tags = await readSongTags(source)
         tags.duration = Double(vocals.count) / AudioIO.sampleRate
-        status("找歌詞（LRCLIB）…")
-        var hit = await LrcLib.find(tags)
-        let asked = [tags.artist, tags.title].filter { !$0.isEmpty }.joined(separator: " ")
-        var note: String? = hit == nil ? "LRCLIB 查不到「\(asked)」" : nil
+        var fileTags = tagsFromFileName(source, duration: tags.duration)
+        fileTags.duration = tags.duration
+        var hit = picked
+        var hits: [LrcHit] = []
+        var note: String?
+        if picked == nil {
+            // The file's tags and its name can disagree (romanised tags, "Track 01", a
+            // name written by hand): ask with both, keep what was found.
+            status("找歌詞（LRCLIB）…")
+            var asked: [String] = []
+            for t in [tags, fileTags] {
+                let q = [t.artist, t.title].filter { !$0.isEmpty }.joined(separator: " ")
+                guard !t.title.isEmpty, !asked.contains(q) else { continue }
+                asked.append(q)
+                if let h = await LrcLib.find(t), !hits.contains(where: { $0.id == h.id }) { hits.append(h) }
+            }
+            hit = hits.first
+            if hits.isEmpty { note = "LRCLIB 查不到「\(asked.joined(separator: "」「"))」" }
+        }
 
-        let heard: [(text: String, words: [HeardWord])]
-        do {
-            heard = try await transcribe(vocals, language: hit.map { Self.language(of: lyricsText($0)) } ?? nil, status: status)
-        } catch {
-            status("Whisper 失敗：\(error.localizedDescription)")
-            heard = []
+        var heard: [(text: String, words: [HeardWord])] = []
+        if picked != nil, let c = heardCache, let d = try? Data(contentsOf: c),
+           let cached = try? JSONDecoder().decode([HeardLine].self, from: d) {
+            heard = cached.map { (text: $0.text, words: $0.words) }
+        } else {
+            do {
+                heard = try await transcribe(vocals, language: hit.map { Self.language(of: lyricsText($0)) } ?? nil, status: status)
+                if let c = heardCache {
+                    try? JSONEncoder().encode(heard.map { HeardLine(text: $0.text, words: $0.words) }).write(to: c)
+                }
+            } catch {
+                status("Whisper 失敗：\(error.localizedDescription)")
+            }
         }
         let heardText = heard.map(\.text).joined(separator: " ")
 
+        // Two candidates (tags / file name): the one whose words were sung.
+        if hits.count > 1, !heard.isEmpty {
+            hit = hits.max { LyricsAligner.similarity(lyricsText($0), heardText) < LyricsAligner.similarity(lyricsText($1), heardText) }
+        }
         // A hit whose words were never sung is the wrong song (or a bad tag guess).
-        if let h = hit, !heard.isEmpty, LyricsAligner.similarity(lyricsText(h), heardText) < 0.2 {
+        if picked == nil, let h = hit, !heard.isEmpty, LyricsAligner.similarity(lyricsText(h), heardText) < 0.2 {
             note = "LRCLIB 的「\(h.artistName) \(h.trackName)」和唱的對不上"
             hit = nil
         }
@@ -56,7 +88,7 @@ final class LyricsService: @unchecked Sendable {
                 let r = LyricsAligner.align(lines: lines, lrcTimes: times, heard: heard.flatMap(\.words))
                 // With LRC line times a weak match falls back to them; plain LRCLIB text
                 // (no times) is still the right text, so keep it unless almost nothing matched.
-                if r.matched >= 0.3 || (times == nil && r.matched >= 0.1) {
+                if r.matched >= 0.3 || (times == nil && (r.matched >= 0.1 || picked != nil)) {
                     return SongLyricsOut(source: "aligned", trackName: h.trackName, artistName: h.artistName, matched: r.matched, lines: r.lines)
                 }
                 note = "LRCLIB 的歌詞幾乎對不上唱的（\(Int(r.matched * 100))%）"
@@ -147,6 +179,13 @@ final class LyricsService: @unchecked Sendable {
             .sorted { $0.1 > $1.1 }
         guard let best = scored.first, best.1 >= 0.35 else { return nil }
         return best.0
+    }
+
+    /// A sung line -> songs (Genius) -> their lyrics on LRCLIB.
+    func searchByLine(_ line: String) async -> [LrcHit] {
+        var hits: [LrcHit] = []
+        for (t, a) in await geniusSearch(line).prefix(5) { hits += await LrcLib.search(title: t, artist: a) }
+        return hits
     }
 
     /// Genius search matches lyric snippets; only title and artist are used.

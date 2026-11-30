@@ -64,6 +64,17 @@ public func readSongTags(_ url: URL) async -> SongTags {
         }
     }
     if title.trimmingCharacters(in: .whitespaces).isEmpty {
+        let f = tagsFromFileName(url, duration: duration)
+        title = f.title
+        if artist.isEmpty { artist = f.artist }
+    }
+    return SongTags(title: title, artist: artist, album: album, duration: duration)
+}
+
+/// Title and artist from a file name: "01 - Artist - Title (Official MV).mp3".
+public func tagsFromFileName(_ url: URL, duration: Double) -> SongTags {
+    var title = "", artist = ""
+    do {
         var base = url.deletingPathExtension().lastPathComponent
         base = base.replacingOccurrences(of: #"^\d{1,3}[\s._-]+"#, with: "", options: .regularExpression)
         base = base.replacingOccurrences(of: #"\s*[(\[【][^)\]】]*(official|mv|lyric|audio|video|官方|歌詞)[^)\]】]*[)\]】]"#,
@@ -76,12 +87,12 @@ public func readSongTags(_ url: URL) async -> SongTags {
             title = base.trimmingCharacters(in: .whitespaces)
         }
     }
-    return SongTags(title: title, artist: artist, album: album, duration: duration)
+    return SongTags(title: title, artist: artist, album: "", duration: duration)
 }
 
 // MARK: - LRCLIB
 
-public struct LrcHit {
+public struct LrcHit: Identifiable, Sendable {
     public var id: Int
     public var trackName: String
     public var artistName: String
@@ -182,7 +193,7 @@ public func parseLRC(_ lrc: String) -> [(Int, String)] {
 // MARK: - alignment
 
 /// A word Whisper heard, seconds.
-public struct HeardWord {
+public struct HeardWord: Codable, Sendable {
     public var text: String
     public var start: Double
     public var end: Double

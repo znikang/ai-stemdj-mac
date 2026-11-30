@@ -172,6 +172,7 @@ private struct LyricsPane: View {
     @EnvironmentObject var player: PlayerModel
     let song: Song
     @State private var lyrics: SongLyricsOut?
+    @State private var searching = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -180,6 +181,8 @@ private struct LyricsPane: View {
                 Text(sourceText).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if song.lyrics != "pending" {
+                    Button("搜尋歌詞") { searching = true }
+                        .disabled(song.status != .done)
                     Button(lyrics == nil ? "找歌詞" : "重新對時間") { library.redoLyrics(song) }
                 }
             }
@@ -199,6 +202,7 @@ private struct LyricsPane: View {
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
         .onAppear { lyrics = library.lyrics(song) }
+        .sheet(isPresented: $searching) { LyricsSearchSheet(song: song, current: lyrics) }
         .onChange(of: song.lyrics) { _, _ in lyrics = library.lyrics(song) }
         .onChange(of: song.id) { _, _ in lyrics = library.lyrics(song) }
     }
@@ -375,4 +379,90 @@ private struct ChordPane: View {
         }
     }
 
+}
+
+/// Search LRCLIB by hand (title / artist, or a line that was sung) and pick the
+/// right lyrics; they are timed against what Whisper already heard.
+private struct LyricsSearchSheet: View {
+    @EnvironmentObject var library: Library
+    @Environment(\.dismiss) private var dismiss
+    let song: Song
+    let current: SongLyricsOut?
+    @State private var title = ""
+    @State private var artist = ""
+    @State private var line = ""
+    @State private var hits: [LrcHit]?
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("搜尋歌詞（LRCLIB）").font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
+                GridRow {
+                    Text("歌名")
+                    TextField("歌名", text: $title).onSubmit { search(byLine: false) }
+                }
+                GridRow {
+                    Text("歌手")
+                    TextField("可以空白", text: $artist).onSubmit { search(byLine: false) }
+                }
+            }
+            HStack {
+                Button(busy ? "搜尋中…" : "搜尋") { search(byLine: false) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(title.isEmpty || busy)
+                Text("預設帶入的是檔名，可以改成原文歌名。").font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
+            HStack {
+                TextField("不知道歌名？打一句聽到的歌詞", text: $line).onSubmit { search(byLine: true) }
+                Button("用歌詞找歌") { search(byLine: true) }.disabled(line.isEmpty || busy)
+            }
+            if let hits {
+                if hits.isEmpty {
+                    Text("沒找到。試試只填歌名，或換成原文歌名。").foregroundStyle(.secondary)
+                } else {
+                    List(hits) { h in
+                        Button {
+                            library.pickLyrics(song, h)
+                            dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(h.trackName) · \(h.artistName)")
+                                Text(fmt(h.duration) + "（這首 \(fmt(song.duration))）"
+                                     + (h.synced != nil ? " · 有時間軸" : " · 純文字（用人聲對時間）"))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(minHeight: 220)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+        .onAppear {
+            let f = library.fileTags(song)
+            title = current.map(\.trackName).flatMap { $0.isEmpty ? nil : $0 } ?? f.title
+            artist = current.map(\.artistName).flatMap { $0.isEmpty ? nil : $0 } ?? f.artist
+        }
+    }
+
+    private func search(byLine: Bool) {
+        busy = true
+        Task {
+            hits = await library.searchLyrics(title: byLine ? "" : title, artist: byLine ? "" : artist,
+                                              line: byLine ? line : "", duration: song.duration)
+            busy = false
+        }
+    }
+
+    private func fmt(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
 }

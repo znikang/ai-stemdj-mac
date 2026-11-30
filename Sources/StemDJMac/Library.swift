@@ -68,6 +68,7 @@ final class Library: ObservableObject {
     private let cancels = CancelSet()
     private let lyricsService = LyricsService()
     private var lyricsWorker: Task<Void, Never>?
+    private var picked: [String: LrcHit] = [:]   // song id -> lyrics chosen in the search sheet
     private var chordsWorker: Task<Void, Never>?
     private var chordModel: ChordRecognizer?
 
@@ -168,6 +169,30 @@ final class Library: ObservableObject {
         update(s.id) { $0.lyrics = nil }
         runLyricsQueue(force: true)
     }
+
+    /// Lyrics picked by hand (search): timed against what Whisper already heard.
+    func pickLyrics(_ s: Song, _ hit: LrcHit) {
+        picked[s.id] = hit
+        redoLyrics(s)
+    }
+
+    /// LRCLIB search for the search sheet: by title / artist, or by a line that was
+    /// sung (Genius finds the song, LRCLIB has the lyrics).
+    func searchLyrics(title: String, artist: String, line: String, duration: Double) async -> [LrcHit] {
+        var hits: [LrcHit] = []
+        if !line.isEmpty {
+            hits = await lyricsService.searchByLine(line)
+        } else if !title.isEmpty {
+            hits = await LrcLib.search(title: title, artist: artist)
+            if hits.isEmpty, !artist.isEmpty { hits = await LrcLib.search(q: "\(artist) \(title)") }
+            if hits.isEmpty { hits = await LrcLib.search(q: title) }
+        }
+        var seen = Set<Int>()
+        return LrcLib.rank(hits.filter { seen.insert($0.id).inserted }, duration: duration)
+    }
+
+    /// Title / artist from the file name (what the search sheet starts with).
+    func fileTags(_ s: Song) -> SongTags { tagsFromFileName(URL(fileURLWithPath: s.sourcePath), duration: s.duration) }
 
     private func update(_ id: String, _ f: (inout Song) -> Void) {
         guard let i = songs.firstIndex(where: { $0.id == id }) else { return }
@@ -280,10 +305,13 @@ final class Library: ObservableObject {
             Task { @MainActor in self?.lyricsStatus[id] = m }
         }
         let service = lyricsService
+        let choice = picked.removeValue(forKey: id)
+        let heardCache = dir(song).appendingPathComponent("heard.json")
         let result: String = await Task.detached(priority: .utility) {
             do {
                 let vocals = try AudioIO.decode(vocalsURL)
-                guard let l = await service.makeLyrics(source: src, vocals: vocals, status: status) else { return "none" }
+                guard let l = await service.makeLyrics(source: src, vocals: vocals, picked: choice, heardCache: heardCache,
+                                                       status: status) else { return "none" }
                 let enc = JSONEncoder()
                 enc.outputFormatting = [.withoutEscapingSlashes]
                 try enc.encode(l).write(to: out)
