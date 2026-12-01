@@ -173,6 +173,8 @@ private struct LyricsPane: View {
     let song: Song
     @State private var lyrics: SongLyricsOut?
     @State private var searching = false
+    /// 字級: the line being sung, in points (the others are smaller). Remembered.
+    @AppStorage("lyricsFontSize") private var fontSize: Double = 30
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -180,6 +182,10 @@ private struct LyricsPane: View {
                 Text("歌詞").font(.headline)
                 Text(sourceText).font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                Button { fontSize = max(18, fontSize - 4) } label: { Text("A−") }
+                    .help("字小一點").disabled(fontSize <= 18)
+                Button { fontSize = min(64, fontSize + 4) } label: { Text("A+") }
+                    .help("字大一點").disabled(fontSize >= 64)
                 if song.lyrics != "pending" {
                     Button("搜尋歌詞") { searching = true }
                         .disabled(song.status != .done)
@@ -189,12 +195,15 @@ private struct LyricsPane: View {
             if let l = lyrics, !l.lines.isEmpty {
                 let ms = Int(player.position * 1000)
                 let cur = l.lines.lastIndex(where: { $0.t <= ms })
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: fontSize * 0.35) {
                     ForEach(window(l, cur), id: \.self) { i in
                         line(l, i, now: ms, current: i == cur)
+                            .fixedSize(horizontal: false, vertical: true)
                             .onTapGesture { player.seek(to: Double(l.lines[i].t) / 1000) }
                     }
                 }
+                // Room for the whole window, so the lines below don't jump as it scrolls.
+                .frame(maxWidth: .infinity, minHeight: fontSize * 6.5, alignment: .topLeading)
             } else {
                 Text(emptyText).font(.callout).foregroundStyle(.secondary)
             }
@@ -223,10 +232,10 @@ private struct LyricsPane: View {
         return library.lyricsEnabled ? "排隊中…" : "設定裡關了自動歌詞，可以按「找歌詞」。"
     }
 
-    /// The previous line, the current one and the next three.
+    /// The previous line, the current one and the next four.
     private func window(_ l: SongLyricsOut, _ cur: Int?) -> [Int] {
         let c = cur ?? -1
-        let lo = max(0, c - 1), hi = min(l.lines.count, max(c, 0) + 4)
+        let lo = max(0, c - 1), hi = min(l.lines.count, max(c, 0) + 5)
         return lo < hi ? Array(lo..<hi) : []
     }
 
@@ -244,10 +253,10 @@ private struct LyricsPane: View {
     private func line(_ l: SongLyricsOut, _ i: Int, now: Int, current: Bool) -> some View {
         let ln = l.lines[i]
         if current && !ln.words.isEmpty {
-            karaoke(ln, now: now).font(.title3.bold())
+            karaoke(ln, now: now).font(.system(size: fontSize, weight: .bold))
         } else {
             Text(ln.text)
-                .font(current ? .title3.bold() : .body)
+                .font(current ? .system(size: fontSize, weight: .bold) : .system(size: fontSize * 0.6))
                 .foregroundStyle(current ? .primary : .secondary)
         }
     }
