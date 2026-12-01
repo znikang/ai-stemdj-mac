@@ -32,7 +32,7 @@ jobs:
         run: |
           mkdir -p Models && cd Models
           if gh release download models -p "*.zip" -p "*.json" --clobber; then
-            unzip -oq StemModel.mlpackage.zip && unzip -oq VerifyModel.mlpackage.zip && mkdir -p fixtures && unzip -oq fixtures.zip -d fixtures
+            unzip -oq StemModel.mlpackage.zip && rm -rf v VerifyModel.mlpackage && unzip -oq VerifyModel.mlpackage.zip -d v && mv v/*.mlpackage VerifyModel.mlpackage && mkdir -p fixtures && unzip -oq fixtures.zip -d fixtures
             echo "HAVE_MODEL=1" >> $GITHUB_ENV
           else
             echo "model not converted yet"
