@@ -38,6 +38,9 @@ struct Song: Identifiable, Codable, Equatable {
     var chords: String?
     /// Key from the chords ("Am", "Eb"), once chords are done.
     var key: String?
+    /// Sent by the karaoke app (only its instrumental + vocals are wanted soon): separated
+    /// with less chunk overlap (~1.5x faster) and its two phone files made first.
+    var fast: Bool?
 }
 
 /// Songs, the separation queue and where everything lives on disk:
@@ -104,11 +107,12 @@ final class Library: ObservableObject {
 
     // MARK: - songs
 
-    func add(_ urls: [URL]) {
+    func add(_ urls: [URL], fast: Bool = false) {
         for url in urls {
             guard let id = Self.fileID(url) else { continue }
             if songs.contains(where: { $0.id == id }) { continue }
-            let s = Song(id: id, title: url.deletingPathExtension().lastPathComponent, sourcePath: url.path)
+            let s = Song(id: id, title: url.deletingPathExtension().lastPathComponent, sourcePath: url.path,
+                         fast: fast ? true : nil)
             songs.insert(s, at: 0)
             save(s)
         }
@@ -231,6 +235,10 @@ final class Library: ObservableObject {
         update(id) { $0.status = .separating(0) }
         do {
             let sep = try await loadSeparator()
+            // Karaoke jobs: chunks overlap 25 % instead of 50 % (2/3 of the chunks; the
+            // 1.3 s crossfades still hide the seams).
+            let fast = song.fast == true
+            sep.overlap = fast ? 0.25 : 0.5
             let src = URL(fileURLWithPath: song.sourcePath)
             let out = dir(song)
             let t0 = Date()
@@ -268,7 +276,7 @@ final class Library: ObservableObject {
             runChordsQueue()
             // The phones' AAC copies now, in the background: their downloads then start at once.
             let stems = stemFiles(song)
-            Task.detached(priority: .utility) { PhoneFiles.prepare(stems: stems, dir: out) }
+            Task.detached(priority: .utility) { PhoneFiles.prepare(stems: stems, dir: out, karaokeFirst: fast) }
         } catch SeparationError.cancelled {
             if songs.contains(where: { $0.id == id }) { update(id) { $0.status = .failed("已取消") } }
         } catch {

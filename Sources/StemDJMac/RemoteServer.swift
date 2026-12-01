@@ -8,7 +8,7 @@ import StemCore
 /// Bonjour service `_stemdj._tcp`, plain HTTP/1.1 (one request per connection):
 ///   GET  /info                         -> {"name","app","stems"}
 ///   POST /pair  {"code","device"}      -> {"token","name"}     (code shown in the app)
-///   POST /jobs?name=<file name>        body = audio file  -> {"id"}
+///   POST /jobs?name=<file name>[&karaoke=1]  body = audio file  -> {"id"}   (karaoke: fast mode)
 ///   GET  /jobs/<id>/stems/<stem>.m4a · /jobs/<id>/karaoke/{instrumental,vocals}.m4a   (AAC; .mp3 too; see mp3Work)
 ///   GET  /jobs/<id>                    -> {"status","progress","error","stems"}
 ///   GET  /jobs/<id>/stems/<stem>       -> 16-bit stereo WAV
@@ -162,7 +162,8 @@ final class RemoteServer: ObservableObject {
                 let url = dir.appendingPathComponent(fileName)
                 try r.body.write(to: url)
                 guard let id = Library.fileID(url) else { return .json(500, ["error": "讀不了檔案"]) }
-                library.add([url])
+                // karaoke=1: the karaoke app (fast mode: see Song.fast)
+                library.add([url], fast: r.query["karaoke"] == "1")
                 return .json(200, ["id": id])
             } catch {
                 return .json(500, ["error": error.localizedDescription])

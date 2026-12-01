@@ -57,10 +57,12 @@ enum PhoneFiles {
         try fm.moveItem(at: tmp, to: cache)
     }
 
-    /// Every AAC file the phones ask for, made now, so their downloads start at once.
-    static func prepare(stems: [URL], dir: URL) {
-        var jobs: [(String, String)] = kStemNames.map { ("stems", $0) }
-        jobs += [("karaoke", "instrumental"), ("karaoke", "vocals")]
+    /// Every AAC file the phones ask for, made now, so their downloads start at once
+    /// (the karaoke app's two first when it sent the song).
+    static func prepare(stems: [URL], dir: URL, karaokeFirst: Bool = false) {
+        let karaoke: [(String, String)] = [("karaoke", "instrumental"), ("karaoke", "vocals")]
+        let all: [(String, String)] = kStemNames.map { ("stems", $0) }
+        let jobs = karaokeFirst ? karaoke + all : all + karaoke
         for (group, name) in jobs {
             guard let src = sources(group: group, name: name, stems: stems) else { continue }
             try? make(src, cache: cache(dir: dir, group: group, name: name, aac: true), aac: true)
