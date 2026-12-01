@@ -321,14 +321,31 @@ public enum LyricsAligner {
         // common one among the lines' first matches (a few wrong lines don't count).
         var lrcOffset = 0.0
         if let lt = lrcTimes, lt.count >= lines.count {
-            let lineOff: [Double] = (0..<lines.count).compactMap { li in
-                (0..<n).filter { lu[$0].line == li }.compactMap { r.times[$0] }.min().map { $0 - Double(lt[li]) / 1000 }
-            }.filter { abs($0) < 15 }
+            // Written as plain loops: the one-expression version was too much for the type checker.
+            var lineOff: [Double] = []
+            for li in 0..<lines.count {
+                var first: Double? = nil
+                for k in 0..<n where lu[k].line == li {
+                    if let t: Double = r.times[k] { first = min(first ?? t, t) }
+                }
+                if let f = first {
+                    let o: Double = f - Double(lt[li]) / 1000
+                    if abs(o) < 15 { lineOff.append(o) }
+                }
+            }
             if !lineOff.isEmpty {
-                let best = lineOff.max { c1, c2 in
-                    lineOff.filter { abs($0 - c1) <= 1 }.count < lineOff.filter { abs($0 - c2) <= 1 }.count
-                }!
-                let near = lineOff.filter { abs($0 - best) <= 1 }.sorted()
+                func support(_ c: Double) -> Int {
+                    var count = 0
+                    for o in lineOff where abs(o - c) <= 1 { count += 1 }
+                    return count
+                }
+                var best: Double = lineOff[0]
+                var bestSupport = support(best)
+                for o in lineOff {
+                    let sp = support(o)
+                    if sp > bestSupport { best = o; bestSupport = sp }
+                }
+                let near: [Double] = lineOff.filter { abs($0 - best) <= 1 }.sorted()
                 lrcOffset = near[near.count / 2]
             }
             let off = lrcOffset
