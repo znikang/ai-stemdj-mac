@@ -260,6 +260,9 @@ final class Library: ObservableObject {
             }
             runLyricsQueue()
             runChordsQueue()
+            // The phones' AAC copies now, in the background: their downloads then start at once.
+            let stems = stemFiles(song)
+            Task.detached(priority: .utility) { PhoneFiles.prepare(stems: stems, dir: out) }
         } catch SeparationError.cancelled {
             if songs.contains(where: { $0.id == id }) { update(id) { $0.status = .failed("已取消") } }
         } catch {

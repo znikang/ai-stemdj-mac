@@ -238,60 +238,23 @@ final class RemoteServer: ObservableObject {
               parts[3].hasSuffix(".mp3") || parts[3].hasSuffix(".m4a") else { return nil }
         let aac = parts[3].hasSuffix(".m4a")
         let name = String(parts[3].dropLast(4))
-        let vocalsIndex = kStemNames.firstIndex(of: "vocals") ?? 3
-        let pick: [Int]
-        switch parts[2] {
-        case "stems":
-            guard let i = kStemNames.firstIndex(of: name) else { return nil }
-            pick = [i]
-        case "karaoke" where name == "instrumental":
-            pick = kStemNames.indices.filter { $0 != vocalsIndex }
-        case "karaoke" where name == "vocals":
-            pick = [vocalsIndex]
-        default:
-            return nil
-        }
+        let group = parts[2]
+        guard group == "stems" || group == "karaoke" else { return nil }
         guard isAuthorized(r) else { return { .json(401, ["error": "沒有配對"]) } }
         guard let library, let song = library.songs.first(where: { $0.id == parts[1] }) else {
             return { .json(404, ["error": "沒有這首"]) }
         }
         guard song.status == .done else { return { .json(409, ["error": "還沒分完"]) } }
-        let files = library.stemFiles(song)
-        let sources = pick.filter { $0 < files.count }.map { files[$0] }
-        let cache = library.dir(song).appendingPathComponent("enc_\(parts[2])_\(name).\(aac ? "m4a" : "mp3")")
-        return { Self.encoded(of: sources, cache: cache, aac: aac) }
-    }
-
-    /// [sources] (stem WAVs) summed and encoded (AAC or MP3) to [cache] unless it is already there and newer.
-    nonisolated private static func encoded(of sources: [URL], cache: URL, aac: Bool) -> HTTPResponse {
-        let fm = FileManager.default
-        func modified(_ u: URL) -> Date {
-            ((try? fm.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date) ?? .distantPast
-        }
-        guard !sources.isEmpty else { return .json(404, ["error": "找不到分軌檔"]) }
-        do {
-            let newest = sources.map(modified).max() ?? .distantPast
-            if !fm.fileExists(atPath: cache.path) || modified(cache) < newest {
-                var mix = try AudioIO.decode(sources[0])
-                for u in sources.dropFirst() {
-                    let a = try AudioIO.decode(u)
-                    let n = min(mix.count, a.count)
-                    for k in 0..<n {
-                        mix.left[k] += a.left[k]
-                        mix.right[k] += a.right[k]
-                    }
-                }
-                // The extension tells AVAudioFile the container: keep it last.
-                let tmp = cache.deletingLastPathComponent().appendingPathComponent("part-" + cache.lastPathComponent)
-                try? fm.removeItem(at: tmp)
-                if aac { try AudioIO.writeM4a(mix, to: tmp) } else { try AudioIO.writeMp3(mix, to: tmp) }
-                try? fm.removeItem(at: cache)
-                try fm.moveItem(at: tmp, to: cache)
+        guard let sources = PhoneFiles.sources(group: group, name: name, stems: library.stemFiles(song)) else { return nil }
+        let cache = PhoneFiles.cache(dir: library.dir(song), group: group, name: name, aac: aac)
+        return {
+            do {
+                try PhoneFiles.make(sources, cache: cache, aac: aac)
+                let data = try Data(contentsOf: cache, options: .mappedIfSafe)
+                return HTTPResponse(status: 200, contentType: aac ? "audio/mp4" : "audio/mpeg", body: data)
+            } catch {
+                return .json(500, ["error": error.localizedDescription])
             }
-            let data = try Data(contentsOf: cache, options: .mappedIfSafe)
-            return HTTPResponse(status: 200, contentType: aac ? "audio/mp4" : "audio/mpeg", body: data)
-        } catch {
-            return .json(500, ["error": error.localizedDescription])
         }
     }
 
