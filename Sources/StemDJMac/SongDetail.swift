@@ -198,7 +198,7 @@ private struct LyricsPane: View {
             }
             if let l = lyrics, !l.lines.isEmpty {
                 let ms = Int(player.position * 1000)
-                let cur = l.lines.lastIndex(where: { $0.t <= ms })
+                let cur = l.lineAt(ms)
                 VStack(alignment: .leading, spacing: fontSize * 0.35) {
                     ForEach(window(l, cur), id: \.self) { i in
                         line(l, i, now: ms, current: i == cur)
@@ -219,7 +219,7 @@ private struct LyricsPane: View {
         .onAppear { lyrics = library.lyrics(song) }
         .sheet(isPresented: $searching) { LyricsSearchSheet(song: song, current: lyrics) }
         .sheet(isPresented: $showAll) {
-            if let l = lyrics { AllLyricsSheet(title: song.title, lyrics: l, fontSize: fontSize) }
+            if lyrics != nil { AllLyricsSheet(song: song, lyrics: $lyrics, fontSize: fontSize) }
         }
         .onChange(of: song.lyrics) { _, _ in lyrics = library.lyrics(song) }
         .onChange(of: song.id) { _, _ in lyrics = library.lyrics(song) }
@@ -252,7 +252,7 @@ private struct LyricsPane: View {
 
     @ViewBuilder
     private func line(_ l: SongLyricsOut, _ i: Int, now: Int, current: Bool) -> some View {
-        let ln = l.lines[i]
+        let ln = l.timedLine(i)
         if current && !ln.words.isEmpty {
             karaoke(ln, now: now).font(.system(size: fontSize, weight: .bold))
         } else {
@@ -275,34 +275,75 @@ private func karaokeText(_ ln: LyricLineOut, now: Int) -> Text {
 
 /// The whole lyrics in a window of their own (as the phones' lyrics sheet): every
 /// line with its time, the one being sung lit and kept in view (unless 自動捲動 is
-/// off), a click on a line plays from there.
+/// off), a click on a line plays from there. Timing by hand, as on the phones:
+/// 早／晚 0.1 秒 for the whole song, and 「這行從現在開始」 marks (right-click a
+/// line, or ⏎ for the line starting nearest now) — between marks the timing is
+/// stretched, which fixes stretches that run early or late.
 private struct AllLyricsSheet: View {
     @EnvironmentObject var player: PlayerModel
+    @EnvironmentObject var library: Library
     @Environment(\.dismiss) private var dismiss
-    let title: String
-    let lyrics: SongLyricsOut
+    let song: Song
+    @Binding var lyrics: SongLyricsOut?
     let fontSize: Double
     @AppStorage("lyricsFollow") private var follow = true
 
+    private func save(_ l: SongLyricsOut) {
+        lyrics = l
+        library.saveLyrics(song, l)
+    }
+
+    /// ⏎: the line whose start is nearest the play position now starts now.
+    private func markNearest(_ l: SongLyricsOut, ms: Int) {
+        let cur = l.lineAt(ms) ?? 0
+        let candidates = [cur, cur + 1].filter { l.lines.indices.contains($0) }
+        guard let i = candidates.min(by: { abs(l.time(of: $0) - ms) < abs(l.time(of: $1) - ms) }) else { return }
+        save(l.withAnchor(i, at: ms))
+    }
+
     var body: some View {
+        if let l = lyrics {
+            content(l)
+        }
+    }
+
+    private func content(_ l: SongLyricsOut) -> some View {
         let ms = Int(player.position * 1000)
-        let cur = lyrics.lines.lastIndex(where: { $0.t <= ms })
-        VStack(spacing: 0) {
-            HStack {
-                Text(title).font(.headline).lineLimit(1)
+        let cur = l.lineAt(ms)
+        let pinned = Set((l.anchors ?? []).compactMap { $0.first })
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(song.title).font(.headline).lineLimit(1)
                 Spacer()
                 Toggle("自動捲動", isOn: $follow).toggleStyle(.checkbox)
                 Button(player.isPlaying ? "暫停" : "播放") { player.togglePlay() }
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
+            .padding(.horizontal, 12).padding(.top, 12)
+            HStack(spacing: 8) {
+                Text(String(format: "整首 %+.1f 秒", Double(l.offsetMs ?? 0) / 1000)).monospacedDigit()
+                Button("早 0.1") { var n = l; n.offsetMs = (l.offsetMs ?? 0) - 100; save(n) }
+                Button("晚 0.1") { var n = l; n.offsetMs = (l.offsetMs ?? 0) + 100; save(n) }
+                Divider().frame(height: 16)
+                Button("這行開始了 ⏎") { markNearest(l, ms: ms) }
+                    .keyboardShortcut(.defaultAction)
+                    .help("聽到一行開始唱時按（或對那行按右鍵）：那行從現在開始，前後自動拉伸")
+                if !(l.anchors ?? []).isEmpty || (l.offsetMs ?? 0) != 0 {
+                    Button("清除") { var n = l; n.anchors = nil; n.offsetMs = nil; save(n) }
+                        .help("清除對準點和微調，回到自動對的時間")
+                }
+                Spacer()
+            }
+            .font(.callout)
             .padding(12)
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: fontSize * 0.35) {
-                        ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, ln in
+                        ForEach(0..<l.lines.count, id: \.self) { i in
+                            let ln = l.timedLine(i)
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(String(format: "%d:%02d", ln.t / 60_000, ln.t / 1000 % 60))
+                                Text(String(format: "%d:%02d", max(0, ln.t) / 60_000, max(0, ln.t) / 1000 % 60))
                                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                     .frame(width: 44, alignment: .trailing)
                                 Group {
@@ -316,10 +357,21 @@ private struct AllLyricsSheet: View {
                                 }
                                 .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
+                                if pinned.contains(i) { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.orange) }
                             }
                             .id(i)
                             .contentShape(Rectangle())
                             .onTapGesture { player.seek(to: Double(ln.t) / 1000) }
+                            .contextMenu {
+                                Button("這行從現在開始") { save(l.withAnchor(i, at: Int(player.position * 1000))) }
+                                if pinned.contains(i) {
+                                    Button("拿掉這個對準點") {
+                                        var n = l
+                                        n.anchors = (l.anchors ?? []).filter { $0.first != i }
+                                        save(n)
+                                    }
+                                }
+                            }
                         }
                     }
                     .padding(20)
@@ -330,8 +382,11 @@ private struct AllLyricsSheet: View {
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(c, anchor: .center) }
                 }
             }
+            Text("點一行跳到那裡。聽到某行開始唱時按 ⏎（或右鍵「這行從現在開始」）標對準點，可以標好幾個，中間會自動拉伸。")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(10)
         }
-        .frame(minWidth: 520, idealWidth: 720, minHeight: 520, idealHeight: 800)
+        .frame(minWidth: 560, idealWidth: 760, minHeight: 540, idealHeight: 820)
     }
 }
 

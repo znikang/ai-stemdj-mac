@@ -150,6 +150,12 @@ final class Library: ObservableObject {
         return try? JSONDecoder().decode(SongLyricsOut.self, from: d)
     }
 
+    /// Lyrics with the timing fixed by hand (offset, marks); the phones get them too.
+    func saveLyrics(_ s: Song, _ l: SongLyricsOut) {
+        guard let d = try? JSONEncoder().encode(l) else { return }
+        try? d.write(to: lyricsURL(s), options: .atomic)
+    }
+
     func chordsURL(_ s: Song) -> URL { dir(s).appendingPathComponent("chords.json") }
 
     /// Beat grid from the drums (beats.json), for the chord chart's bars.
