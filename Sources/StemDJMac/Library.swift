@@ -91,6 +91,12 @@ final class Library: ObservableObject {
     func dir(_ s: Song) -> URL { songsDir.appendingPathComponent(s.id, isDirectory: true) }
     func stemFiles(_ s: Song) -> [URL] { kStemNames.map { dir(s).appendingPathComponent("\($0).wav") } }
 
+    /// Opens the song's own folder in Finder with its stems selected (the folder if none yet).
+    func revealStems(_ s: Song) {
+        let stems = stemFiles(s).filter { FileManager.default.fileExists(atPath: $0.path) }
+        if stems.isEmpty { NSWorkspace.shared.open(dir(s)) } else { NSWorkspace.shared.activateFileViewerSelecting(stems) }
+    }
+
     func peaks(_ s: Song) -> [[Float]] {
         guard let d = try? Data(contentsOf: dir(s).appendingPathComponent("peaks.json")) else { return [] }
         return (try? JSONDecoder().decode([[Float]].self, from: d)) ?? []

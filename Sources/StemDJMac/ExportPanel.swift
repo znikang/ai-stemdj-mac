@@ -24,7 +24,12 @@ struct ExportPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("匯出").font(.headline)
+            HStack {
+                Text("匯出").font(.headline)
+                Spacer()
+                Button("在 Finder 顯示分軌") { library.revealStems(song) }
+                    .help("App 存的原始分軌（WAV），在這首歌自己的資料夾")
+            }
             Picker("格式", selection: $formatRaw) {
                 ForEach(ExportFormat.allCases) { Text($0.rawValue).tag($0.rawValue) }
             }

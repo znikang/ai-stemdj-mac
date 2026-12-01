@@ -92,6 +92,7 @@ struct SongList: View {
                         .contextMenu {
                             if case .failed = song.status { Button("重新分軌") { library.retry(song) } }
                             if song.status.isBusy || song.status == .queued { Button("停止") { library.cancel(song) } }
+                            if song.status == .done { Button("在 Finder 顯示分軌") { library.revealStems(song) } }
                             Button("在 Finder 顯示原始檔") {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: song.sourcePath)])
                             }
