@@ -126,6 +126,39 @@ public enum AudioIO {
         if w > 0 { fh.write(Data(mp3[0..<Int(w)])) }
     }
 
+    /// AAC-LC in an .m4a (AVFoundation's encoder). `url` must end in .m4a (it names the container).
+    public static func writeM4a(_ a: StereoAudio, to url: URL, bitrate: Int = 256_000) throws {
+        guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 2, interleaved: false) else {
+            throw AudioIOError.cannotWrite("AAC 格式")
+        }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: bitrate,
+        ]
+        let file: AVAudioFile
+        do {
+            file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        } catch {
+            throw AudioIOError.cannotWrite(error.localizedDescription)
+        }
+        let chunk = 32_768
+        guard let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(chunk)),
+              let ch = buf.floatChannelData else { throw AudioIOError.cannotWrite("記憶體不足") }
+        var pos = 0
+        while pos < a.count {
+            let n = min(chunk, a.count - pos)
+            for i in 0..<n {
+                ch[0][i] = max(-1, min(1, a.left[pos + i]))   // a sum of stems can go over full scale
+                ch[1][i] = max(-1, min(1, a.right[pos + i]))
+            }
+            buf.frameLength = AVAudioFrameCount(n)
+            do { try file.write(from: buf) } catch { throw AudioIOError.cannotWrite(error.localizedDescription) }
+            pos += n
+        }
+    }
+
     @inline(__always) static func toInt16(_ v: Float) -> Int16 {
         Int16(max(-32768, min(32767, (v * 32767).rounded())))
     }

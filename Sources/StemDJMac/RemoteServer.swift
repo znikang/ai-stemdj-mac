@@ -284,7 +284,7 @@ final class RemoteServer: ObservableObject {
                 // The extension tells AVAudioFile the container: keep it last.
                 let tmp = cache.deletingLastPathComponent().appendingPathComponent("part-" + cache.lastPathComponent)
                 try? fm.removeItem(at: tmp)
-                if aac { try writeM4a(mix, to: tmp) } else { try AudioIO.writeMp3(mix, to: tmp) }
+                if aac { try AudioIO.writeM4a(mix, to: tmp) } else { try AudioIO.writeMp3(mix, to: tmp) }
                 try? fm.removeItem(at: cache)
                 try fm.moveItem(at: tmp, to: cache)
             }
@@ -292,35 +292,6 @@ final class RemoteServer: ObservableObject {
             return HTTPResponse(status: 200, contentType: aac ? "audio/mp4" : "audio/mpeg", body: data)
         } catch {
             return .json(500, ["error": error.localizedDescription])
-        }
-    }
-
-    /// AAC-LC 256 kbps in an .m4a (AVFoundation's encoder), the phones' storage format.
-    nonisolated private static func writeM4a(_ a: StereoAudio, to url: URL) throws {
-        let rate = AudioIO.sampleRate
-        guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 2, interleaved: false) else {
-            throw AudioIOError.cannotWrite("AAC 格式")
-        }
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: rate,
-            AVNumberOfChannelsKey: 2,
-            AVEncoderBitRateKey: 256_000,
-        ]
-        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        let chunk = 32_768
-        guard let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(chunk)),
-              let ch = buf.floatChannelData else { throw AudioIOError.cannotWrite("記憶體不足") }
-        var pos = 0
-        while pos < a.count {
-            let n = min(chunk, a.count - pos)
-            for i in 0..<n {
-                ch[0][i] = max(-1, min(1, a.left[pos + i]))   // a sum of stems can go over full scale
-                ch[1][i] = max(-1, min(1, a.right[pos + i]))
-            }
-            buf.frameLength = AVAudioFrameCount(n)
-            try file.write(from: buf)
-            pos += n
         }
     }
 

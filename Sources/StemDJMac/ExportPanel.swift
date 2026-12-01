@@ -8,13 +8,13 @@ struct ExportPanel: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: PlayerModel
     let song: Song
-    @AppStorage("exportFormat") private var formatRaw = ExportFormat.mp3.rawValue
+    @AppStorage("exportFormat") private var formatRaw = ExportFormat.aac.rawValue
     @AppStorage("exportRoot") private var exportRoot = ""
     @State private var busy = false
     @State private var message = ""
     @State private var lastFiles: [URL] = []
 
-    private var format: ExportFormat { ExportFormat(rawValue: formatRaw) ?? .mp3 }
+    private var format: ExportFormat { ExportFormat(rawValue: formatRaw) ?? .aac }
     private var rootURL: URL {
         exportRoot.isEmpty
             ? FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0].appendingPathComponent("StemDJ")

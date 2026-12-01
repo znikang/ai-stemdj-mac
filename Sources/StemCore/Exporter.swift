@@ -1,10 +1,25 @@
 import Foundation
 
 public enum ExportFormat: String, CaseIterable, Identifiable {
+    case aac = "AAC 256k"
     case mp3 = "MP3 320k"
     case wav = "WAV 無損"
     public var id: String { rawValue }
-    var ext: String { self == .mp3 ? "mp3" : "wav" }
+    var ext: String {
+        switch self {
+        case .aac: return "m4a"
+        case .mp3: return "mp3"
+        case .wav: return "wav"
+        }
+    }
+
+    func write(_ a: StereoAudio, to url: URL) throws {
+        switch self {
+        case .aac: try AudioIO.writeM4a(a, to: url)
+        case .mp3: try AudioIO.writeMp3(a, to: url)
+        case .wav: try AudioIO.writeWav(a, to: url)
+        }
+    }
 }
 
 public enum Exporter {
@@ -20,7 +35,7 @@ public enum Exporter {
             if format == .wav {
                 try FileManager.default.copyItem(at: stemFiles[i], to: dest)
             } else {
-                try AudioIO.writeMp3(try AudioIO.read(stemFiles[i]), to: dest)
+                try format.write(try AudioIO.read(stemFiles[i]), to: dest)
             }
             out.append(dest)
         }
@@ -54,7 +69,7 @@ public enum Exporter {
         }
         let dest = folder.appendingPathComponent("\(safe(song)) - \(name).\(format.ext)")
         try? FileManager.default.removeItem(at: dest)
-        if format == .wav { try AudioIO.writeWav(mix!, to: dest) } else { try AudioIO.writeMp3(mix!, to: dest) }
+        try format.write(mix!, to: dest)
         return dest
     }
 
