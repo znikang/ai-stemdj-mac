@@ -421,14 +421,27 @@ public enum LyricsAligner {
         // (same line first), else spread evenly.
         let known = times.indices.filter { times[$0] != nil }
         let matchedLines = Set(known.map { lu[$0].line })
+        // Seconds per unit for an unheard line starting at `start`: the time until the
+        // next heard unit / the next line's LRC time (minus a short gap), shared by its
+        // units — 0.15...0.6 s each, so it neither races ahead of a slow song (a fixed
+        // 0.25 s did) nor crawls through an instrumental break.
+        func pace(_ line: Int, _ start: Double, _ q: Int?) -> Double {
+            let count = max(1, lu.filter { $0.line == line }.count)
+            var room = Double.greatestFiniteMagnitude
+            if let q = q, let tq = times[q] { room = tq - start }
+            if let lt = lrcTimes, line + 1 < lt.count { room = min(room, Double(lt[line + 1]) / 1000 + lrcOffset - start) }
+            if room == Double.greatestFiniteMagnitude { return 0.3 }
+            return min(0.6, max(0.15, (room - 0.3) / Double(count)))
+        }
         for k in 0..<n where times[k] == nil {
             let prev = known.last(where: { $0 < k })
             let next = known.first(where: { $0 > k })
             if let lt = lrcTimes, lu[k].line < lt.count, !matchedLines.contains(lu[k].line) {
                 // whole line unheard: its LRC time, kept between its neighbours
                 let firstOfLine = lu.firstIndex(where: { $0.line == lu[k].line }) ?? k
-                var t = Double(lt[lu[k].line]) / 1000 + lrcOffset + 0.25 * Double(k - firstOfLine)
-                if let p = prev, let tp = times[p] { t = max(t, tp + 0.05) }
+                var start = Double(lt[lu[k].line]) / 1000 + lrcOffset
+                if let b = known.last(where: { $0 < firstOfLine }), let tb = times[b] { start = max(start, tb + 0.05) }
+                var t = start + pace(lu[k].line, start, next) * Double(k - firstOfLine)
                 if let q = next, let tq = times[q] { t = min(t, tq - 0.05) }
                 times[k] = max(0, t)
             } else if let p = prev, let q = next, let tp = times[p], let tq = times[q] {
@@ -440,7 +453,8 @@ public enum LyricsAligner {
                 else { times[k] = lerp }
             } else if let lt = lrcTimes, lu[k].line < lt.count {
                 let firstOfLine = lu.firstIndex(where: { $0.line == lu[k].line }) ?? k
-                times[k] = Double(lt[lu[k].line]) / 1000 + 0.25 * Double(k - firstOfLine)
+                let start = Double(lt[lu[k].line]) / 1000
+                times[k] = start + pace(lu[k].line, start, next) * Double(k - firstOfLine)
             } else if let p = prev, let tp = times[p] {
                 times[k] = tp + 0.3 * Double(k - p)
             } else if let q = next, let tq = times[q] {
