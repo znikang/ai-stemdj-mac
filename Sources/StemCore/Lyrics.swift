@@ -373,44 +373,22 @@ public enum LyricsAligner {
         var r = match(nil)
         // With LRC line times, match again with each unit kept near its line's slot:
         // repeated lyrics (a chorus) can otherwise match the wrong repeat. The slots
-        // move by the song's offset between the LRC and this recording: the most
-        // common one among the lines' first matches (a few wrong lines don't count).
-        var lrcOffset = 0.0
+        // move by the offset between the LRC and this recording — not one offset for
+        // the whole song: a live version's solo, MC or extended intro shifts everything
+        // after it. So each line uses the offset its neighbours agree on.
+        var lineOff = [Double](repeating: 0, count: lines.count)
         if let lt = lrcTimes, lt.count >= lines.count {
-            // Written as plain loops: the one-expression version was too much for the type checker.
-            var lineOff: [Double] = []
-            for li in 0..<lines.count {
-                var first: Double? = nil
-                for k in 0..<n where lu[k].line == li {
-                    if let t: Double = r.times[k] { first = min(first ?? t, t) }
-                }
-                if let f = first {
-                    let o: Double = f - Double(lt[li]) / 1000
-                    if abs(o) < 15 { lineOff.append(o) }
-                }
-            }
-            if !lineOff.isEmpty {
-                func support(_ c: Double) -> Int {
-                    var count = 0
-                    for o in lineOff where abs(o - c) <= 1 { count += 1 }
-                    return count
-                }
-                var best: Double = lineOff[0]
-                var bestSupport = support(best)
-                for o in lineOff {
-                    let sp = support(o)
-                    if sp > bestSupport { best = o; bestSupport = sp }
-                }
-                let near: [Double] = lineOff.filter { abs($0 - best) <= 1 }.sorted()
-                lrcOffset = near[near.count / 2]
-            }
-            let off = lrcOffset
+            let unitLine: [Int] = lu.map { $0.line }
+            let first: [Double] = alignLocalOffsets(alignLineOffsets(lines.count, lt, unitLine, r.times))
             r = match { k, t in
                 let li = lu[k].line
+                let off = first[li]
                 let start = Double(lt[li]) / 1000 + off
                 let end = (li + 1 < lt.count ? Double(lt[li + 1]) / 1000 : Double(lt[li]) / 1000 + 20) + off
                 return t >= start - 4 && t <= end + 4
             }
+            // Final: heard lines their own; an unheard one a neighbour's (on its side of the solo).
+            lineOff = alignFillOffsets(alignLineOffsets(lines.count, lt, unitLine, r.times), lt)
         }
         var times = r.times
         let durs = r.durs
@@ -429,7 +407,7 @@ public enum LyricsAligner {
             let count = max(1, lu.filter { $0.line == line }.count)
             var room = Double.greatestFiniteMagnitude
             if let q = q, let tq = times[q] { room = tq - start }
-            if let lt = lrcTimes, line + 1 < lt.count { room = min(room, Double(lt[line + 1]) / 1000 + lrcOffset - start) }
+            if let lt = lrcTimes, line + 1 < lt.count, line + 1 < lineOff.count { room = min(room, Double(lt[line + 1]) / 1000 + lineOff[line + 1] - start) }
             if room == Double.greatestFiniteMagnitude { return 0.3 }
             return min(0.6, max(0.15, (room - 0.3) / Double(count)))
         }
@@ -439,7 +417,7 @@ public enum LyricsAligner {
             if let lt = lrcTimes, lu[k].line < lt.count, !matchedLines.contains(lu[k].line) {
                 // whole line unheard: its LRC time, kept between its neighbours
                 let firstOfLine = lu.firstIndex(where: { $0.line == lu[k].line }) ?? k
-                var start = Double(lt[lu[k].line]) / 1000 + lrcOffset
+                var start = Double(lt[lu[k].line]) / 1000 + lineOff[lu[k].line]
                 if let b = known.last(where: { $0 < firstOfLine }), let tb = times[b] { start = max(start, tb + 0.05) }
                 var t = start + pace(lu[k].line, start, next) * Double(k - firstOfLine)
                 if let q = next, let tq = times[q] { t = min(t, tq - 0.05) }
@@ -453,7 +431,7 @@ public enum LyricsAligner {
                 else { times[k] = lerp }
             } else if let lt = lrcTimes, lu[k].line < lt.count {
                 let firstOfLine = lu.firstIndex(where: { $0.line == lu[k].line }) ?? k
-                let start = Double(lt[lu[k].line]) / 1000
+                let start = Double(lt[lu[k].line]) / 1000 + (lu[k].line < lineOff.count ? lineOff[lu[k].line] : 0)
                 times[k] = start + pace(lu[k].line, start, next) * Double(k - firstOfLine)
             } else if let p = prev, let tp = times[p] {
                 times[k] = tp + 0.3 * Double(k - p)
@@ -513,4 +491,72 @@ public enum LyricsAligner {
         }
         return Double(prev[ub.count]) / Double(ua.count)
     }
+}
+
+// MARK: - per-section LRC offsets (the aligner; same as LyricsAligner.kt)
+
+/// Per line: heard start minus LRC start (s), nil for a line not heard.
+private func alignLineOffsets(_ count: Int, _ lt: [Int], _ unitLine: [Int], _ times: [Double?]) -> [Double?] {
+    var first = [Double?](repeating: nil, count: count)
+    for k in 0..<unitLine.count {
+        let li = unitLine[k]
+        guard li < count, k < times.count, let t = times[k] else { continue }
+        first[li] = min(first[li] ?? t, t)
+    }
+    var out = [Double?](repeating: nil, count: count)
+    for li in 0..<count {
+        if let f = first[li] { out[li] = f - Double(lt[li]) / 1000 }
+    }
+    return out
+}
+
+/// Per line, the offset most heard lines around it agree on (within 1 s): the lines up
+/// to 4 away, or the 3 nearest heard on each side when there are fewer. A few wrongly
+/// matched lines (a chorus matched to another repeat) are outvoted.
+private func alignLocalOffsets(_ off: [Double?]) -> [Double] {
+    var heard: [Int] = []
+    for i in 0..<off.count where off[i] != nil { heard.append(i) }
+    var out = [Double](repeating: 0, count: off.count)
+    if heard.isEmpty { return out }
+    for li in 0..<off.count {
+        var near: [Int] = heard.filter { abs($0 - li) <= 4 }
+        if near.count < 3 {
+            let byDistance = heard.sorted { (abs($0 - li), $0) < (abs($1 - li), $1) }
+            near = Array(byDistance.prefix(6))
+        }
+        var v: [Double] = []
+        for i in near { if let o = off[i] { v.append(o) } }
+        var best: Double = v[0]
+        var bestSupport = -1
+        for c in v {
+            var support = 0
+            for o in v where abs(o - c) <= 1 { support += 1 }
+            if support > bestSupport { best = c; bestSupport = support }
+        }
+        let agree: [Double] = v.filter { abs($0 - best) <= 1 }.sorted()
+        out[li] = agree[agree.count / 2]
+    }
+    return out
+}
+
+/// Offsets for every line: heard lines keep theirs; an unheard line takes the previous
+/// heard line's, unless the biggest LRC gap between those two heard lines comes before
+/// it (a solo / MC that is longer or shorter live): then the next heard line's.
+private func alignFillOffsets(_ off: [Double?], _ lt: [Int]) -> [Double] {
+    var heard: [Int] = []
+    for i in 0..<off.count where off[i] != nil { heard.append(i) }
+    var out = [Double](repeating: 0, count: off.count)
+    if heard.isEmpty { return out }
+    for li in 0..<off.count {
+        if let o = off[li] { out[li] = o; continue }
+        let p = heard.last(where: { $0 < li })
+        let q = heard.first(where: { $0 > li })
+        guard let pp = p, let op = off[pp] else { out[li] = q.flatMap { off[$0] } ?? 0; continue }
+        guard let qq = q, let oq = off[qq] else { out[li] = op; continue }
+        if abs(op - oq) <= 1 { out[li] = op; continue }
+        var gapAt = pp
+        for i in pp..<qq where lt[i + 1] - lt[i] > lt[gapAt + 1] - lt[gapAt] { gapAt = i }
+        out[li] = gapAt < li ? oq : op
+    }
+    return out
 }
