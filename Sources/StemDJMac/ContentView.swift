@@ -24,21 +24,24 @@ struct ContentView: View {
                             .toggleStyle(.button)
                             .help(library.chordsEnabled ? "分完順便抓和弦（開）" : "分完順便抓和弦（關）")
                     }
-                    if library.hasWork {
-                        ToolbarItem {
-                            Button { library.cancelAll() } label: { Label("全部停止", systemImage: "stop.circle") }
-                                .help("停止正在分的歌，排隊的也全部取消")
-                        }
-                    }
-                    ToolbarItem {
-                        Button { showRemote = true } label: { Label("手機連線", systemImage: "iphone.radiowaves.left.and.right") }
-                    }
                 }
         } detail: {
             if let id = selection, let song = library.songs.first(where: { $0.id == id }) {
                 SongDetail(song: song)
             } else {
                 EmptyState()
+            }
+        }
+        // Right end of the window's toolbar: the sidebar's own toolbar is narrow and
+        // pushed these into its » overflow menu.
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if library.hasWork {
+                    Button { library.cancelAll() } label: { Label("全部停止", systemImage: "stop.circle") }
+                        .help("停止正在分的歌，排隊的也全部取消")
+                }
+                Button { showRemote = true } label: { Label("手機連線", systemImage: "iphone.radiowaves.left.and.right") }
+                    .help("配對碼、已配對的手機")
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
