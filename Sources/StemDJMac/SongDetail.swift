@@ -173,6 +173,7 @@ private struct LyricsPane: View {
     let song: Song
     @State private var lyrics: SongLyricsOut?
     @State private var searching = false
+    @State private var showAll = false
     /// 字級: the line being sung, in points (the others are smaller). Remembered.
     @AppStorage("lyricsFontSize") private var fontSize: Double = 30
 
@@ -182,6 +183,9 @@ private struct LyricsPane: View {
                 Text("歌詞").font(.headline)
                 Text(sourceText).font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                if let l = lyrics, !l.lines.isEmpty {
+                    Button("全部歌詞") { showAll = true }.help("跳出來捲動看整首，點一行跳到那裡")
+                }
                 Button { fontSize = max(18, fontSize - 4) } label: { Text("A−") }
                     .help("字小一點").disabled(fontSize <= 18)
                 Button { fontSize = min(64, fontSize + 4) } label: { Text("A+") }
@@ -199,11 +203,13 @@ private struct LyricsPane: View {
                     ForEach(window(l, cur), id: \.self) { i in
                         line(l, i, now: ms, current: i == cur)
                             .fixedSize(horizontal: false, vertical: true)
-                            .onTapGesture { player.seek(to: Double(l.lines[i].t) / 1000) }
                     }
                 }
                 // Room for the whole window, so the lines below don't jump as it scrolls.
                 .frame(maxWidth: .infinity, minHeight: fontSize * 6.5, alignment: .topLeading)
+                .contentShape(Rectangle())
+                .onTapGesture { showAll = true }  // as on the phones: the whole lyrics, to scroll
+                .help("點一下看整首歌詞")
             } else {
                 Text(emptyText).font(.callout).foregroundStyle(.secondary)
             }
@@ -212,6 +218,9 @@ private struct LyricsPane: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
         .onAppear { lyrics = library.lyrics(song) }
         .sheet(isPresented: $searching) { LyricsSearchSheet(song: song, current: lyrics) }
+        .sheet(isPresented: $showAll) {
+            if let l = lyrics { AllLyricsSheet(title: song.title, lyrics: l, fontSize: fontSize) }
+        }
         .onChange(of: song.lyrics) { _, _ in lyrics = library.lyrics(song) }
         .onChange(of: song.id) { _, _ in lyrics = library.lyrics(song) }
     }
@@ -239,15 +248,7 @@ private struct LyricsPane: View {
         return lo < hi ? Array(lo..<hi) : []
     }
 
-    /// Words already sung in the vocals colour; Latin words keep their spaces.
-    private func karaoke(_ ln: LyricLineOut, now: Int) -> Text {
-        var t = Text("")
-        for w in ln.words {
-            let latin = (w.w.unicodeScalars.first?.value ?? 0) < 0x2E80
-            t = t + Text(latin ? w.w + " " : w.w).foregroundColor(now >= w.t + w.d / 2 ? kStemColors[3] : .primary)
-        }
-        return t
-    }
+    private func karaoke(_ ln: LyricLineOut, now: Int) -> Text { karaokeText(ln, now: now) }
 
     @ViewBuilder
     private func line(_ l: SongLyricsOut, _ i: Int, now: Int, current: Bool) -> some View {
@@ -259,6 +260,78 @@ private struct LyricsPane: View {
                 .font(current ? .system(size: fontSize, weight: .bold) : .system(size: fontSize * 0.6))
                 .foregroundStyle(current ? .primary : .secondary)
         }
+    }
+}
+
+/// Words already sung in the vocals colour; Latin words keep their spaces.
+private func karaokeText(_ ln: LyricLineOut, now: Int) -> Text {
+    var t = Text("")
+    for w in ln.words {
+        let latin = (w.w.unicodeScalars.first?.value ?? 0) < 0x2E80
+        t = t + Text(latin ? w.w + " " : w.w).foregroundColor(now >= w.t + w.d / 2 ? kStemColors[3] : .primary)
+    }
+    return t
+}
+
+/// The whole lyrics in a window of their own (as the phones' lyrics sheet): every
+/// line with its time, the one being sung lit and kept in view (unless 自動捲動 is
+/// off), a click on a line plays from there.
+private struct AllLyricsSheet: View {
+    @EnvironmentObject var player: PlayerModel
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let lyrics: SongLyricsOut
+    let fontSize: Double
+    @AppStorage("lyricsFollow") private var follow = true
+
+    var body: some View {
+        let ms = Int(player.position * 1000)
+        let cur = lyrics.lines.lastIndex(where: { $0.t <= ms })
+        VStack(spacing: 0) {
+            HStack {
+                Text(title).font(.headline).lineLimit(1)
+                Spacer()
+                Toggle("自動捲動", isOn: $follow).toggleStyle(.checkbox)
+                Button(player.isPlaying ? "暫停" : "播放") { player.togglePlay() }
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(12)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: fontSize * 0.35) {
+                        ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, ln in
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(String(format: "%d:%02d", ln.t / 60_000, ln.t / 1000 % 60))
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    .frame(width: 44, alignment: .trailing)
+                                Group {
+                                    if i == cur && !ln.words.isEmpty {
+                                        karaokeText(ln, now: ms).font(.system(size: fontSize, weight: .bold))
+                                    } else {
+                                        Text(ln.text.isEmpty ? "♪" : ln.text)
+                                            .font(i == cur ? .system(size: fontSize, weight: .bold) : .system(size: fontSize * 0.65))
+                                            .foregroundStyle(i == cur ? .primary : .secondary)
+                                    }
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                            }
+                            .id(i)
+                            .contentShape(Rectangle())
+                            .onTapGesture { player.seek(to: Double(ln.t) / 1000) }
+                        }
+                    }
+                    .padding(20)
+                }
+                .onAppear { if let c = cur { proxy.scrollTo(c, anchor: .center) } }
+                .onChange(of: cur) { _, c in
+                    guard follow, let c else { return }
+                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(c, anchor: .center) }
+                }
+            }
+        }
+        .frame(minWidth: 520, idealWidth: 720, minHeight: 520, idealHeight: 800)
     }
 }
 
