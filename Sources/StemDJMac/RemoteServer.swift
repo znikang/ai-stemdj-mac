@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Network
 import StemCore
@@ -8,7 +9,7 @@ import StemCore
 ///   GET  /info                         -> {"name","app","stems"}
 ///   POST /pair  {"code","device"}      -> {"token","name"}     (code shown in the app)
 ///   POST /jobs?name=<file name>        body = audio file  -> {"id"}
-///   GET  /jobs/<id>/stems/<stem>.mp3 · /jobs/<id>/karaoke/{instrumental,vocals}.mp3   (320 kbps, see mp3Work)
+///   GET  /jobs/<id>/stems/<stem>.m4a · /jobs/<id>/karaoke/{instrumental,vocals}.m4a   (AAC; .mp3 too; see mp3Work)
 ///   GET  /jobs/<id>                    -> {"status","progress","error","stems"}
 ///   GET  /jobs/<id>/stems/<stem>       -> 16-bit stereo WAV
 ///   GET  /jobs/<id>/lyrics             -> lyrics JSON (202 while Whisper runs, 404 none)
@@ -222,17 +223,20 @@ final class RemoteServer: ObservableObject {
     }
 
     /**
-     * Compressed downloads, a tenth of the WAVs over Wi-Fi (320 kbps MP3):
-     *   GET /jobs/<id>/stems/<stem>.mp3          one stem (the DJ apps)
-     *   GET /jobs/<id>/karaoke/instrumental.mp3  every stem but the vocals, mixed (the karaoke app)
-     *   GET /jobs/<id>/karaoke/vocals.mp3        the vocals
+     * Compressed downloads, a fifth of the WAVs over Wi-Fi — .m4a (AAC 256 kbps,
+     * what the phones keep) or .mp3 (320 kbps):
+     *   GET /jobs/<id>/stems/<stem>.m4a          one stem (the DJ apps)
+     *   GET /jobs/<id>/karaoke/instrumental.m4a  every stem but the vocals, mixed (the karaoke app)
+     *   GET /jobs/<id>/karaoke/vocals.m4a        the vocals
      * Made on the first request and kept next to the stems (made again when the
      * stems are newer). Returns the work to run off the main actor, or nil for
      * any other request.
      */
     private func mp3Work(_ r: HTTPRequest) -> (() -> HTTPResponse)? {
         let parts = r.path.split(separator: "/").map(String.init)
-        guard r.method == "GET", parts.count == 4, parts[0] == "jobs", parts[3].hasSuffix(".mp3") else { return nil }
+        guard r.method == "GET", parts.count == 4, parts[0] == "jobs",
+              parts[3].hasSuffix(".mp3") || parts[3].hasSuffix(".m4a") else { return nil }
+        let aac = parts[3].hasSuffix(".m4a")
         let name = String(parts[3].dropLast(4))
         let vocalsIndex = kStemNames.firstIndex(of: "vocals") ?? 3
         let pick: [Int]
@@ -254,12 +258,12 @@ final class RemoteServer: ObservableObject {
         guard song.status == .done else { return { .json(409, ["error": "還沒分完"]) } }
         let files = library.stemFiles(song)
         let sources = pick.filter { $0 < files.count }.map { files[$0] }
-        let cache = library.dir(song).appendingPathComponent("mp3_\(parts[2])_\(name).mp3")
-        return { Self.mp3(of: sources, cache: cache) }
+        let cache = library.dir(song).appendingPathComponent("enc_\(parts[2])_\(name).\(aac ? "m4a" : "mp3")")
+        return { Self.encoded(of: sources, cache: cache, aac: aac) }
     }
 
-    /// [sources] (stem WAVs) summed and encoded to [cache] unless it is already there and newer.
-    nonisolated private static func mp3(of sources: [URL], cache: URL) -> HTTPResponse {
+    /// [sources] (stem WAVs) summed and encoded (AAC or MP3) to [cache] unless it is already there and newer.
+    nonisolated private static func encoded(of sources: [URL], cache: URL, aac: Bool) -> HTTPResponse {
         let fm = FileManager.default
         func modified(_ u: URL) -> Date {
             ((try? fm.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date) ?? .distantPast
@@ -277,16 +281,46 @@ final class RemoteServer: ObservableObject {
                         mix.right[k] += a.right[k]
                     }
                 }
-                let tmp = cache.deletingLastPathComponent().appendingPathComponent(cache.lastPathComponent + ".part")
+                // The extension tells AVAudioFile the container: keep it last.
+                let tmp = cache.deletingLastPathComponent().appendingPathComponent("part-" + cache.lastPathComponent)
                 try? fm.removeItem(at: tmp)
-                try AudioIO.writeMp3(mix, to: tmp)
+                if aac { try writeM4a(mix, to: tmp) } else { try AudioIO.writeMp3(mix, to: tmp) }
                 try? fm.removeItem(at: cache)
                 try fm.moveItem(at: tmp, to: cache)
             }
             let data = try Data(contentsOf: cache, options: .mappedIfSafe)
-            return HTTPResponse(status: 200, contentType: "audio/mpeg", body: data)
+            return HTTPResponse(status: 200, contentType: aac ? "audio/mp4" : "audio/mpeg", body: data)
         } catch {
             return .json(500, ["error": error.localizedDescription])
+        }
+    }
+
+    /// AAC-LC 256 kbps in an .m4a (AVFoundation's encoder), the phones' storage format.
+    nonisolated private static func writeM4a(_ a: StereoAudio, to url: URL) throws {
+        let rate = AudioIO.sampleRate
+        guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 2, interleaved: false) else {
+            throw AudioIOError.cannotWrite("AAC 格式")
+        }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: rate,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: 256_000,
+        ]
+        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let chunk = 32_768
+        guard let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(chunk)),
+              let ch = buf.floatChannelData else { throw AudioIOError.cannotWrite("記憶體不足") }
+        var pos = 0
+        while pos < a.count {
+            let n = min(chunk, a.count - pos)
+            for i in 0..<n {
+                ch[0][i] = max(-1, min(1, a.left[pos + i]))   // a sum of stems can go over full scale
+                ch[1][i] = max(-1, min(1, a.right[pos + i]))
+            }
+            buf.frameLength = AVAudioFrameCount(n)
+            try file.write(from: buf)
+            pos += n
         }
     }
 
