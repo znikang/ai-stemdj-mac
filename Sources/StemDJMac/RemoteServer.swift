@@ -8,6 +8,7 @@ import StemCore
 ///   GET  /info                         -> {"name","app","stems"}
 ///   POST /pair  {"code","device"}      -> {"token","name"}     (code shown in the app)
 ///   POST /jobs?name=<file name>        body = audio file  -> {"id"}
+///   GET  /jobs/<id>/stems/<stem>.mp3 · /jobs/<id>/karaoke/{instrumental,vocals}.mp3   (320 kbps, see mp3Work)
 ///   GET  /jobs/<id>                    -> {"status","progress","error","stems"}
 ///   GET  /jobs/<id>/stems/<stem>       -> 16-bit stereo WAV
 ///   GET  /jobs/<id>/lyrics             -> lyrics JSON (202 while Whisper runs, 404 none)
@@ -88,7 +89,12 @@ final class RemoteServer: ObservableObject {
         let c = HTTPConnection(conn) { [weak self] req, reply in
             Task { @MainActor in
                 guard let self else { return reply(.json(503, ["error": "server gone"])) }
-                reply(self.handle(req))
+                // Making an MP3 takes seconds: off the main actor (the UI keeps going).
+                if let work = self.mp3Work(req) {
+                    Task.detached(priority: .userInitiated) { reply(work()) }
+                } else {
+                    reply(self.handle(req))
+                }
             }
         }
         c.start()
@@ -99,7 +105,7 @@ final class RemoteServer: ObservableObject {
     private func handle(_ r: HTTPRequest) -> HTTPResponse {
         let parts = r.path.split(separator: "/").map(String.init)
         if r.method == "GET" && parts == ["info"] {
-            return .json(200, ["name": name, "app": "StemDJ", "stems": kStemNames, "model": "BS-RoFormer SW"])
+            return .json(200, ["name": name, "app": "StemDJ", "stems": kStemNames, "model": "BS-RoFormer SW", "mp3": true])
         }
         if r.method == "POST" && parts == ["pair"] {
             let body = (try? JSONSerialization.jsonObject(with: r.body)) as? [String: Any] ?? [:]
@@ -112,8 +118,7 @@ final class RemoteServer: ObservableObject {
             pairingCode = Self.newCode()
             return .json(200, ["token": token, "name": name])
         }
-        guard let auth = r.headers["authorization"], auth.hasPrefix("Bearer "),
-              devices[String(auth.dropFirst(7))] != nil else {
+        guard isAuthorized(r) else {
             return .json(401, ["error": "沒有配對"])
         }
         guard let library else { return .json(503, ["error": "not ready"]) }
@@ -209,6 +214,80 @@ final class RemoteServer: ObservableObject {
             }
         }
         return .json(404, ["error": "unknown path"])
+    }
+
+    private func isAuthorized(_ r: HTTPRequest) -> Bool {
+        guard let auth = r.headers["authorization"], auth.hasPrefix("Bearer ") else { return false }
+        return devices[String(auth.dropFirst(7))] != nil
+    }
+
+    /**
+     * Compressed downloads, a tenth of the WAVs over Wi-Fi (320 kbps MP3):
+     *   GET /jobs/<id>/stems/<stem>.mp3          one stem (the DJ apps)
+     *   GET /jobs/<id>/karaoke/instrumental.mp3  every stem but the vocals, mixed (the karaoke app)
+     *   GET /jobs/<id>/karaoke/vocals.mp3        the vocals
+     * Made on the first request and kept next to the stems (made again when the
+     * stems are newer). Returns the work to run off the main actor, or nil for
+     * any other request.
+     */
+    private func mp3Work(_ r: HTTPRequest) -> (() -> HTTPResponse)? {
+        let parts = r.path.split(separator: "/").map(String.init)
+        guard r.method == "GET", parts.count == 4, parts[0] == "jobs", parts[3].hasSuffix(".mp3") else { return nil }
+        let name = String(parts[3].dropLast(4))
+        let vocalsIndex = kStemNames.firstIndex(of: "vocals") ?? 3
+        let pick: [Int]
+        switch parts[2] {
+        case "stems":
+            guard let i = kStemNames.firstIndex(of: name) else { return nil }
+            pick = [i]
+        case "karaoke" where name == "instrumental":
+            pick = kStemNames.indices.filter { $0 != vocalsIndex }
+        case "karaoke" where name == "vocals":
+            pick = [vocalsIndex]
+        default:
+            return nil
+        }
+        guard isAuthorized(r) else { return { .json(401, ["error": "沒有配對"]) } }
+        guard let library, let song = library.songs.first(where: { $0.id == parts[1] }) else {
+            return { .json(404, ["error": "沒有這首"]) }
+        }
+        guard song.status == .done else { return { .json(409, ["error": "還沒分完"]) } }
+        let files = library.stemFiles(song)
+        let sources = pick.filter { $0 < files.count }.map { files[$0] }
+        let cache = library.dir(song).appendingPathComponent("mp3_\(parts[2])_\(name).mp3")
+        return { Self.mp3(of: sources, cache: cache) }
+    }
+
+    /// [sources] (stem WAVs) summed and encoded to [cache] unless it is already there and newer.
+    nonisolated private static func mp3(of sources: [URL], cache: URL) -> HTTPResponse {
+        let fm = FileManager.default
+        func modified(_ u: URL) -> Date {
+            ((try? fm.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date) ?? .distantPast
+        }
+        guard !sources.isEmpty else { return .json(404, ["error": "找不到分軌檔"]) }
+        do {
+            let newest = sources.map(modified).max() ?? .distantPast
+            if !fm.fileExists(atPath: cache.path) || modified(cache) < newest {
+                var mix = try AudioIO.decode(sources[0])
+                for u in sources.dropFirst() {
+                    let a = try AudioIO.decode(u)
+                    let n = min(mix.count, a.count)
+                    for k in 0..<n {
+                        mix.left[k] += a.left[k]
+                        mix.right[k] += a.right[k]
+                    }
+                }
+                let tmp = cache.deletingLastPathComponent().appendingPathComponent(cache.lastPathComponent + ".part")
+                try? fm.removeItem(at: tmp)
+                try AudioIO.writeMp3(mix, to: tmp)
+                try? fm.removeItem(at: cache)
+                try fm.moveItem(at: tmp, to: cache)
+            }
+            let data = try Data(contentsOf: cache, options: .mappedIfSafe)
+            return HTTPResponse(status: 200, contentType: "audio/mpeg", body: data)
+        } catch {
+            return .json(500, ["error": error.localizedDescription])
+        }
     }
 
     /// "ready", "pending" (queued / running), "none" (not asked for, or nothing found).
