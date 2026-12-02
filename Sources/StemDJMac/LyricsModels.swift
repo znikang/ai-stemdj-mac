@@ -88,7 +88,9 @@ final class SenseVoiceEngine: @unchecked Sendable {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let fm = FileManager.default
         guard let e = fm.enumerator(at: work, includingPropertiesForKeys: nil) else { throw CocoaError(.fileNoSuchFile) }
-        for case let url as URL in e where url.lastPathComponent == "model.int8.onnx" || url.lastPathComponent == "tokens.txt" {
+        // allObjects: iterating the enumerator itself isn't allowed in async code (Swift 6).
+        let found = e.allObjects.compactMap { $0 as? URL }
+        for url in found where url.lastPathComponent == "model.int8.onnx" || url.lastPathComponent == "tokens.txt" {
             let to = dir.appendingPathComponent(url.lastPathComponent)
             try? fm.removeItem(at: to)
             try fm.moveItem(at: url, to: to)
