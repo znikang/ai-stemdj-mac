@@ -3,16 +3,15 @@ import Foundation
 import StemCore
 
 /// What 對歌詞時間 listens with (設定 → 歌詞辨識模型), to compare on real songs:
-/// WhisperKit (Core ML) large-v3 / turbo (small and base were dropped: clearly worse in
-/// the 模型比較 runs), or SenseVoice-Small (sherpa-onnx; one pass
-/// per chunk instead of token by token, much faster; zh / en / ja / ko / yue only).
+/// SenseVoice-Small (default) or WhisperKit large-v3-turbo (large-v3, small and base were
+/// dropped: worse and/or much slower in every 模型比較 run). SenseVoice (sherpa-onnx) does one
+/// pass per chunk instead of token by token, much faster; zh / en / ja / ko / yue only).
 enum LyricsModel: String, CaseIterable, Identifiable {
-    case whisperLargeV3, whisperTurbo, senseVoice
+    case senseVoice, whisperTurbo
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .whisperLargeV3: return "Whisper large-v3"
         case .whisperTurbo: return "Whisper large-v3-turbo"
         case .senseVoice: return "SenseVoice small"
         }
@@ -20,8 +19,7 @@ enum LyricsModel: String, CaseIterable, Identifiable {
 
     var note: String {
         switch self {
-        case .whisperLargeV3: return "最準，日文、中文唱的歌最好（約 1 GB）"
-        case .whisperTurbo: return "接近 large-v3，快好幾倍（約 630 MB）"
+        case .whisperTurbo: return "什麼語言都聽得懂；中英日韓粵以外的歌用這個（約 630 MB）"
         case .senseVoice: return "中英日韓粵，非常快；其他語言聽不懂（約 240 MB）"
         }
     }
@@ -29,27 +27,29 @@ enum LyricsModel: String, CaseIterable, Identifiable {
     /// The folder in argmaxinc/whisperkit-coreml (matched as "*<name>/*").
     var whisperKitName: String? {
         switch self {
-        case .whisperLargeV3: return "openai_whisper-large-v3_947MB"
         case .whisperTurbo: return "openai_whisper-large-v3-v20240930_turbo_632MB"
         case .senseVoice: return nil
         }
     }
 
-    /// Frees the disk of models no longer offered (small / base, about 370 MB), once.
+    /// Frees the disk of models no longer offered (large-v3 / small / base, about 1.3 GB),
+    /// and forgets a setting that pointed at one of them.
     static func removeDropped() {
-        let key = "droppedWhisperSmallBase"
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        UserDefaults.standard.set(true, forKey: key)
+        let d = UserDefaults.standard
+        if let v = d.string(forKey: "lyricsModel"), LyricsModel(rawValue: v) == nil { d.removeObject(forKey: "lyricsModel") }
+        let key = "droppedWhisperLargeSmallBase"
+        guard !d.bool(forKey: key) else { return }
+        d.set(true, forKey: key)
         let fm = FileManager.default
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let repo = docs.appendingPathComponent("huggingface/models/argmaxinc/whisperkit-coreml")
-        for name in ["openai_whisper-small_216MB", "openai_whisper-base"] {
+        for name in ["openai_whisper-large-v3_947MB", "openai_whisper-small_216MB", "openai_whisper-base"] {
             try? fm.removeItem(at: repo.appendingPathComponent(name))
         }
     }
 
     static var current: LyricsModel {
-        LyricsModel(rawValue: UserDefaults.standard.string(forKey: "lyricsModel") ?? "") ?? .whisperLargeV3
+        LyricsModel(rawValue: UserDefaults.standard.string(forKey: "lyricsModel") ?? "") ?? .senseVoice
     }
 }
 

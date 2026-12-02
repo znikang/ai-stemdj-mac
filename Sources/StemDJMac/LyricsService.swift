@@ -13,8 +13,7 @@ import WhisperKit
 ///      was heard
 ///   5. still nothing: the recognised text itself ("whisper")
 final class LyricsService: @unchecked Sendable {
-    /// The recognizer: 設定 → 歌詞辨識模型 (LyricsModel). Full large-v3 by default: clearly
-    /// better than the turbo variants on sung Japanese/Chinese.
+    /// The recognizer: 設定 → 歌詞辨識模型 (LyricsModel), SenseVoice by default.
     private var whisper: WhisperKit?
     private var whisperName: String?
     private var senseVoice: SenseVoiceEngine?

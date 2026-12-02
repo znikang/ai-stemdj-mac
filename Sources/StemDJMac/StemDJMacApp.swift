@@ -71,7 +71,7 @@ struct SettingsView: View {
     @EnvironmentObject var library: Library
     @AppStorage("geniusToken") private var geniusToken = ""
     @AppStorage("menuBarOnly") private var menuBarOnly = true
-    @AppStorage("lyricsModel") private var lyricsModel = LyricsModel.whisperLargeV3.rawValue
+    @AppStorage("lyricsModel") private var lyricsModel = LyricsModel.senseVoice.rawValue
     var body: some View {
         Form {
             Picker("執行裝置", selection: $library.computeUnits) {
@@ -92,7 +92,7 @@ struct SettingsView: View {
             Picker("歌詞辨識模型", selection: $lyricsModel) {
                 ForEach(LyricsModel.allCases) { m in Text(m.label).tag(m.rawValue) }
             }
-            Text((LyricsModel(rawValue: lyricsModel) ?? .whisperLargeV3).note +
+            Text((LyricsModel(rawValue: lyricsModel) ?? .senseVoice).note +
                  "。換了之後在歌曲頁按「重新對時間」就會用新的；歌詞來源那行會寫用了哪個、聽了幾秒。")
                 .font(.caption).foregroundStyle(.secondary)
             Toggle("分完順便抓和弦和調性", isOn: $library.chordsEnabled)
