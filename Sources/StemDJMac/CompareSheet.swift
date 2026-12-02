@@ -1,9 +1,10 @@
 import StemCore
 import SwiftUI
 
-/// 模型比較: run several recognizers on one song (each result kept apart), mark a few
-/// line starts by ear as the reference, and see per model how fast it was, how much
-/// of the lyrics it heard, and how far its line starts are from the marks.
+/// 模型比較: each recognizer transcribes the song on its own (no lyrics looked up, no
+/// language hint); then, against the song's correct lyrics and a few line starts marked
+/// by ear, see per model how fast it was, how many characters it got wrong, how much of
+/// the lyrics it heard, and how close its timing is.
 struct CompareSheet: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: PlayerModel
@@ -13,20 +14,25 @@ struct CompareSheet: View {
 
     @State private var chosen: Set<LyricsModel> = Set(LyricsModel.allCases)
     @State private var results: [LyricsModel: Library.CompareResult] = [:]
+    @State private var evals: [LyricsModel: Eval] = [:]
     @State private var marks: [Library.TruthMark] = []
     /// The line ⏎ marks next.
     @State private var next = 0
-    /// 3: 標準答案 (0) or 逐句對照 (1); the model shown there when the texts differ.
+    /// 標準答案 (0) / 逐句對照 (1) / 聽寫原文 (2); the model shown in 聽寫原文.
     @State private var tab = 0
     @State private var shown: LyricsModel?
 
-    /// The song has LRCLIB-based lyrics: every model is timed against that same text.
-    private var hasLrcLyrics: Bool { lyrics.map { ($0.source == "aligned" || $0.source == "lrclib") && !$0.lines.isEmpty } ?? false }
+    /// One model's result against the reference lyrics (worked out once per change).
+    struct Eval {
+        var errorRate: Double?          // characters wrong / reference characters
+        var heardShare: Double?         // share of the lyrics found in what it heard
+        var lines: [LyricLineOut]       // the reference lines timed by this model (empty: no reference)
+    }
 
-    /// The lines marked against: the song's lyrics, else a compared result.
+    /// The correct lyrics: the song's LRCLIB-based lyrics (found or picked with 搜尋歌詞).
     private var reference: SongLyricsOut? {
-        if let l = lyrics, !l.lines.isEmpty { return l }
-        return LyricsModel.allCases.compactMap { results[$0]?.lyrics }.first { !$0.lines.isEmpty }
+        guard let l = lyrics, l.source == "aligned" || l.source == "lrclib", !l.lines.isEmpty else { return nil }
+        return l
     }
 
     var body: some View {
@@ -36,20 +42,29 @@ struct CompareSheet: View {
                 Spacer()
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            GroupBox("1. 要比的模型") { modelPicker }
-            GroupBox("2. 結果") { resultTable }
+            GroupBox("1. 各模型獨立聽寫") { modelPicker }
+            GroupBox("2. 結果（跟正確歌詞和標準答案比）") { resultTable }
             Picker("", selection: $tab) {
-                Text("3. 標準答案（已標 \(marks.count) 句）").tag(0)
-                Text("4. 逐句對照").tag(1)
+                Text("標準答案（已標 \(marks.count) 句）").tag(0)
+                Text("逐句對照").tag(1)
+                Text("聽寫原文").tag(2)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            GroupBox { if tab == 0 { truthEditor } else { lineByLine } }
+            GroupBox {
+                switch tab {
+                case 0: truthEditor
+                case 1: lineByLine
+                default: transcripts
+                }
+            }
         }
         .padding(16)
-        .frame(minWidth: 760, idealWidth: 860, minHeight: 780, idealHeight: 920)
+        .frame(minWidth: 780, idealWidth: 880, minHeight: 800, idealHeight: 940)
         .onAppear(perform: reload)
         .onChange(of: library.compareStatus[song.id]) { _, _ in reload() }
+        .onChange(of: lyrics?.lines.count) { _, _ in evaluate() }
+        .onChange(of: lyrics?.trackName) { _, _ in evaluate() }
     }
 
     // MARK: - 1. models
@@ -78,10 +93,10 @@ struct CompareSheet: View {
                 Spacer()
             }
             .padding(.top, 4)
-            Text("每個模型都重新聽一次人聲，結果分開存，不會動到這首現在的歌詞；第一次用的模型會先下載（秒數只算聽寫，不含下載和準備）。")
+            Text("每個模型只聽人聲、自己寫出聽到的字和時間（不抓歌詞、不給語言提示），結果分開存，不動這首的歌詞。秒數只算聽寫，不含第一次下載和準備。")
                 .font(.caption).foregroundStyle(.secondary)
-            if !hasLrcLyrics {
-                Text("這首目前沒有 LRCLIB 的歌詞，每個模型只能各自聽寫，沒有共同的正確歌詞可以比。先按歌曲頁的「搜尋歌詞」選對的歌詞，再來比較。")
+            if reference == nil {
+                Text("要評準確度需要正確歌詞：這首目前沒有 LRCLIB 的歌詞，先按歌曲頁的「搜尋歌詞」選對的（不必重跑模型，選好結果就會算出來）。")
                     .font(.caption).foregroundStyle(.orange)
             }
         }
@@ -92,6 +107,8 @@ struct CompareSheet: View {
 
     private struct Score { var mean: Double; var within03: Double; var within1: Double; var n: Int }
 
+    private func pct(_ x: Double?) -> String { x.map { "\(Int(($0 * 100).rounded()))%" } ?? "—" }
+
     private var resultTable: some View {
         let done = LyricsModel.allCases.filter { results[$0] != nil }
         return VStack(alignment: .leading, spacing: 6) {
@@ -100,61 +117,43 @@ struct CompareSheet: View {
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     GridRow {
-                        Text("模型"); Text("聽寫"); Text("歌詞對上"); Text("和答案平均差"); Text("0.3 秒內"); Text("1 秒內"); Text("")
+                        Text("模型"); Text("聽寫"); Text("字錯率"); Text("聽到歌詞"); Text("和答案平均差"); Text("0.3 秒內"); Text("1 秒內"); Text("")
                     }
                     .font(.caption).foregroundStyle(.secondary)
                     ForEach(done) { m in
                         if let r = results[m] {
-                            let sc = score(r.lyrics)
+                            let e = evals[m]
+                            let sc = e.flatMap { score($0.lines) }
                             GridRow {
                                 Text(m.label)
                                 Text("\(Int(r.seconds.rounded())) 秒").monospacedDigit()
-                                Text(heardText(r.lyrics)).monospacedDigit()
+                                Text(pct(e?.errorRate)).monospacedDigit()
+                                Text(pct(e?.heardShare)).monospacedDigit()
                                 Text(sc.map { String(format: "%.2f 秒（%ld 句）", $0.mean, $0.n) } ?? "—").monospacedDigit()
-                                Text(sc.map { "\(Int(($0.within03 * 100).rounded()))%" } ?? "—").monospacedDigit()
-                                Text(sc.map { "\(Int(($0.within1 * 100).rounded()))%" } ?? "—").monospacedDigit()
+                                Text(pct(sc?.within03)).monospacedDigit()
+                                Text(pct(sc?.within1)).monospacedDigit()
                                 HStack(spacing: 6) {
-                                    Button("看歌詞") { shown = m; tab = 1 }
-                                        .help("在「逐句對照」看這個模型的結果")
-                                    Button("用這個") {
-                                        library.useCompareResult(song, r)
-                                        lyrics = r.lyrics
-                                    }
-                                    .help("把這個模型的結果設成這首的歌詞")
+                                    Button("原文") { shown = m; tab = 2 }.help("看這個模型聽寫出來的字")
+                                    Button("用這個") { lyrics = library.useCompareResult(song, r, reference: reference) }
+                                        .help(reference == nil ? "把這個模型的聽寫設成這首的歌詞"
+                                                               : "用這個模型的時間對正確歌詞，設成這首的歌詞")
                                 }
                             }
                         }
                     }
                 }
             }
-            Text("「歌詞對上」：LRCLIB 的歌詞有多少被模型聽到（越高＝聽得越準）。「和答案」：跟你在下面標的句子開頭比，差越少越準。")
+            Text("字錯率：聽寫和正確歌詞差幾成（越低越好；繁簡、片假名平假名不算錯，日文漢字和假名寫法不同會算錯）。聽到歌詞：正確歌詞有幾成出現在聽寫裡。和答案：用該模型的時間排正確歌詞，每句開頭跟你標的差多少。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func heardText(_ l: SongLyricsOut) -> String {
-        switch l.source {
-        case "aligned": return "\(Int((l.matched * 100).rounded()))%"
-        case "lrclib": return "沒對上（用 LRCLIB 時間）"
-        default: return "沒歌詞（純聽寫）"
-        }
-    }
-
-    private func norm(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
-
-    /// The result's line for a mark: same index and text, else the nearest line with that text.
-    private func lineIndex(in l: SongLyricsOut, for m: Library.TruthMark) -> Int? {
-        let t = norm(m.text)
-        if l.lines.indices.contains(m.i), norm(l.lines[m.i].text) == t { return m.i }
-        return l.lines.indices.filter { norm(l.lines[$0].text) == t }.min { abs($0 - m.i) < abs($1 - m.i) }
-    }
-
-    private func score(_ l: SongLyricsOut) -> Score? {
+    private func score(_ lines: [LyricLineOut]) -> Score? {
+        guard !lines.isEmpty else { return nil }
         var errs: [Double] = []
-        for m in marks {
-            guard let i = lineIndex(in: l, for: m) else { continue }
-            errs.append(abs(Double(l.lines[i].t - m.ms)) / 1000)
+        for m in marks where lines.indices.contains(m.i) {
+            errs.append(abs(Double(lines[m.i].t - m.ms)) / 1000)
         }
         guard !errs.isEmpty else { return nil }
         let n = Double(errs.count)
@@ -164,26 +163,23 @@ struct CompareSheet: View {
                      n: errs.count)
     }
 
-    // MARK: - 4. line by line
-
-    /// Results timed against the reference lyrics (same lines): their line starts side by side.
-    private var alignedModels: [LyricsModel] {
-        guard let ref = reference else { return [] }
-        return LyricsModel.allCases.filter { m in
-            guard let l = results[m]?.lyrics, l.source != "whisper", l.lines.count == ref.lines.count else { return false }
-            return zip(l.lines, ref.lines).allSatisfy { norm($0.text) == norm($1.text) }
-        }
-    }
+    // MARK: - 逐句對照
 
     private func clock(_ ms: Int) -> String {
         String(format: "%ld:%04.1f", max(0, ms) / 60_000, Double(max(0, ms) % 60_000) / 1000)
     }
 
+    private func color(_ t: Int, _ truth: Int?) -> Color {
+        guard let truth else { return .primary }
+        let d = abs(t - truth)
+        return d <= 300 ? .green : (d <= 1000 ? .orange : .red)
+    }
+
     private var lineByLine: some View {
-        let cols = alignedModels
+        let cols = LyricsModel.allCases.filter { !(evals[$0]?.lines.isEmpty ?? true) }
         return VStack(alignment: .leading, spacing: 6) {
             if let ref = reference, !cols.isEmpty {
-                Text("同一份歌詞，各模型對出的每句開始時間；有標答案的句子：綠＝0.3 秒內、橘＝1 秒內、紅＝差超過 1 秒。點一行跳到那裡聽。")
+                Text("正確歌詞的每一句，用各模型聽到的時間排出來的開始時間；有標答案的句子：綠＝0.3 秒內、橘＝1 秒內、紅＝差超過 1 秒。點一行跳到那裡聽。")
                     .font(.caption).foregroundStyle(.secondary)
                 ScrollView([.vertical, .horizontal]) {
                     Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
@@ -197,9 +193,10 @@ struct CompareSheet: View {
                             GridRow {
                                 Text(ref.lines[i].text.isEmpty ? "♪" : ref.lines[i].text)
                                     .lineLimit(1).frame(maxWidth: 320, alignment: .leading)
-                                Text(truth.map(clock) ?? "").foregroundStyle(.orange).monospacedDigit()
+                                Text(truth.map { clock($0) } ?? "").foregroundStyle(.orange).monospacedDigit()
                                 ForEach(cols) { m in
-                                    let t = results[m]?.lyrics.lines[i].t ?? 0
+                                    let ls = evals[m]?.lines ?? []
+                                    let t = ls.indices.contains(i) ? ls[i].t : 0
                                     Text(clock(t)).monospacedDigit().foregroundStyle(color(t, truth))
                                 }
                             }
@@ -211,55 +208,59 @@ struct CompareSheet: View {
                 }
                 .frame(minHeight: 260)
             } else {
-                // No shared lyrics: what each model heard, one at a time.
-                let done = LyricsModel.allCases.filter { results[$0] != nil }
-                if done.isEmpty {
-                    Text("還沒有結果。").foregroundStyle(.secondary)
-                } else {
-                    Picker("模型", selection: Binding(get: { shown ?? done[0] }, set: { shown = $0 })) {
-                        ForEach(done) { m in Text(m.label).tag(m) }
-                    }
-                    .pickerStyle(.segmented)
-                    Text("各模型自己聽寫的結果（沒有共同的正確歌詞時，只能這樣看誰聽得比較像）。點一行跳到那裡聽。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let l = results[shown ?? done[0]]?.lyrics {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 3) {
-                                ForEach(0..<l.lines.count, id: \.self) { i in
-                                    HStack(spacing: 10) {
-                                        Text(clock(l.lines[i].t)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                            .frame(width: 52, alignment: .trailing)
-                                        Text(l.lines[i].text)
-                                        Spacer(minLength: 0)
-                                    }
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { player.seek(to: max(0, Double(l.lines[i].t) / 1000 - 2)) }
+                Text(reference == nil ? "需要正確歌詞（「搜尋歌詞」選對的）才能逐句對照；先到「聽寫原文」看各模型聽到什麼。"
+                                      : "還沒有結果。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - 聽寫原文
+
+    private var transcripts: some View {
+        let done = LyricsModel.allCases.filter { results[$0] != nil }
+        return VStack(alignment: .leading, spacing: 6) {
+            if done.isEmpty {
+                Text("還沒有結果。").foregroundStyle(.secondary)
+            } else {
+                Picker("模型", selection: Binding(get: { shown ?? done[0] }, set: { shown = $0 })) {
+                    ForEach(done) { m in Text(m.label).tag(m) }
+                }
+                .pickerStyle(.segmented)
+                Text("這個模型自己聽寫出來的字和時間（沒看過歌詞）。點一行跳到那裡聽。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let r = results[shown ?? done[0]] {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(0..<r.heard.count, id: \.self) { i in
+                                let start = r.heard[i].words.first?.start ?? 0
+                                HStack(spacing: 10) {
+                                    Text(clock(Int(start * 1000))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                        .frame(width: 52, alignment: .trailing)
+                                    Text(r.heard[i].text)
+                                    Spacer(minLength: 0)
                                 }
+                                .contentShape(Rectangle())
+                                .onTapGesture { player.seek(to: max(0, start - 2)) }
                             }
-                            .padding(8)
                         }
-                        .frame(minHeight: 260)
+                        .padding(8)
                     }
+                    .frame(minHeight: 260)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func color(_ t: Int, _ truth: Int?) -> Color {
-        guard let truth else { return .primary }
-        let d = abs(t - truth)
-        return d <= 300 ? .green : (d <= 1000 ? .orange : .red)
-    }
-
-    // MARK: - 3. reference marks
+    // MARK: - 標準答案
 
     private var truthEditor: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button(player.isPlaying ? "暫停" : "播放") { player.togglePlay() }
-                Text(String(format: "%ld:%04.1f", Int(player.position) / 60, player.position.truncatingRemainder(dividingBy: 60)))
-                    .monospacedDigit()
+                Text(clock(Int(player.position * 1000))).monospacedDigit()
                 Button("這句開始了 ⏎") { markNext() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(reference == nil)
@@ -271,7 +272,7 @@ struct CompareSheet: View {
                 }
                 Spacer()
             }
-            Text("播放時，聽到藍色那句開始唱就按 ⏎，會自動換到下一句。點一行從那行開始標（播放跳到它前 3 秒）；右鍵可拿掉。標 5～10 句就夠，分散在主歌、副歌、間奏後最好。按鍵會比真正開口晚一點點，但每個模型都跟同一份答案比，比較時一樣公平。")
+            Text("播放時，聽到藍色那句開始唱就按 ⏎，會自動換到下一句。點一行從那行開始標（播放跳到它前 3 秒）；右鍵可拿掉。標 5～10 句就夠，分散在主歌、副歌、間奏後最好。按鍵會比開口晚一點點，但每個模型都跟同一份答案比，一樣公平。")
                 .font(.caption).foregroundStyle(.secondary)
             if let ref = reference {
                 ScrollViewReader { proxy in
@@ -280,7 +281,7 @@ struct CompareSheet: View {
                             ForEach(0..<ref.lines.count, id: \.self) { i in
                                 let mark = marks.first { $0.i == i }
                                 HStack(spacing: 10) {
-                                    Text(mark.map { String(format: "%ld:%04.1f", $0.ms / 60_000, Double($0.ms % 60_000) / 1000) } ?? "")
+                                    Text(mark.map { clock($0.ms) } ?? "")
                                         .font(.caption.monospacedDigit()).foregroundStyle(.orange)
                                         .frame(width: 52, alignment: .trailing)
                                     Text(ref.lines[i].text.isEmpty ? "♪" : ref.lines[i].text)
@@ -310,7 +311,7 @@ struct CompareSheet: View {
                     .onChange(of: next) { _, n in withAnimation { proxy.scrollTo(n, anchor: .center) } }
                 }
             } else {
-                Text("這首還沒有歌詞；先跑一次比較，就能用結果的歌詞來標。").foregroundStyle(.secondary)
+                Text("先用「搜尋歌詞」選對這首的正確歌詞，才能標答案。").foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -327,9 +328,35 @@ struct CompareSheet: View {
         next = n
     }
 
+    // MARK: - loading / evaluation
+
     private func reload() {
         results = library.compareResults(song)
         marks = library.truth(song)
         if next == 0, let last = marks.map(\.i).max() { next = last + 1 }
+        evaluate()
+    }
+
+    /// Each result against the reference lyrics, off the main thread (alignment, edit distance).
+    private func evaluate() {
+        let ref = reference
+        let rs = results
+        Task.detached(priority: .userInitiated) {
+            var out: [LyricsModel: Eval] = [:]
+            let refText = ref?.lines.map(\.text).joined(separator: " ")
+            for (m, r) in rs {
+                let heardText = r.heard.map(\.text).joined(separator: " ")
+                guard let ref, let refText else {
+                    out[m] = Eval(errorRate: nil, heardShare: nil, lines: [])
+                    continue
+                }
+                let a = LyricsAligner.align(lines: ref.lines.map(\.text), lrcTimes: ref.lines.map(\.t),
+                                            heard: r.heard.flatMap(\.words))
+                out[m] = Eval(errorRate: LyricsAligner.errorRate(reference: refText, heard: heardText),
+                              heardShare: a.matched, lines: a.lines)
+            }
+            let done = out
+            await MainActor.run { evals = done }
+        }
     }
 }
