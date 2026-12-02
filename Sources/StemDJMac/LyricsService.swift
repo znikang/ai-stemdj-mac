@@ -67,7 +67,7 @@ final class LyricsService: @unchecked Sendable {
                     try? JSONEncoder().encode(heard.map { HeardLine(text: $0.text, words: $0.words) }).write(to: c)
                 }
             } catch {
-                status("Whisper 失敗：\(error.localizedDescription)")
+                status("聽寫失敗：\(error.localizedDescription)")
             }
         }
         let heardText = heard.map(\.text).joined(separator: " ")
