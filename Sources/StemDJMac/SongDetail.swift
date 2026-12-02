@@ -174,6 +174,7 @@ private struct LyricsPane: View {
     @State private var lyrics: SongLyricsOut?
     @State private var searching = false
     @State private var showAll = false
+    @State private var comparing = false
     /// 字級: the line being sung, in points (the others are smaller). Remembered.
     @AppStorage("lyricsFontSize") private var fontSize: Double = 30
 
@@ -194,6 +195,9 @@ private struct LyricsPane: View {
                     Button("搜尋歌詞") { searching = true }
                         .disabled(song.status != .done)
                     Button(lyrics == nil ? "找歌詞" : "重新對時間") { library.redoLyrics(song) }
+                    Button("比較模型") { comparing = true }
+                        .disabled(song.status != .done)
+                        .help("用不同的歌詞辨識模型各跑一次，比速度和準度")
                 }
             }
             if let l = lyrics, !l.lines.isEmpty {
@@ -218,6 +222,7 @@ private struct LyricsPane: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
         .onAppear { lyrics = library.lyrics(song) }
         .sheet(isPresented: $searching) { LyricsSearchSheet(song: song, current: lyrics) }
+        .sheet(isPresented: $comparing) { CompareSheet(song: song, lyrics: $lyrics) }
         .sheet(isPresented: $showAll) {
             if lyrics != nil { AllLyricsSheet(song: song, lyrics: $lyrics, fontSize: fontSize) }
         }

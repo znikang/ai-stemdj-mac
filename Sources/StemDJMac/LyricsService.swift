@@ -20,14 +20,20 @@ final class LyricsService: @unchecked Sendable {
     private var senseVoice: SenseVoiceEngine?
     /// Which model the last makeLyrics listened with and for how long (SongLyricsOut.model).
     private(set) var lastModel: String?
+    private(set) var lastListenSeconds: Double = 0
+    private var modelOverride: LyricsModel?
 
     /// What Whisper heard, kept in the song folder so picking other lyrics by hand
     /// only re-times them (no second transcription).
     struct HeardLine: Codable { var text: String; var words: [HeardWord] }
 
     /// `picked`: lyrics chosen by hand (search) instead of looking them up.
+    /// `model`: listen with this one instead of 設定's (模型比較).
     func makeLyrics(source: URL, vocals: StereoAudio, picked: LrcHit? = nil, heardCache: URL? = nil,
+                    model: LyricsModel? = nil,
                     status: @escaping @Sendable (String) -> Void) async -> SongLyricsOut? {
+        modelOverride = model
+        defer { modelOverride = nil }
         var tags = await readSongTags(source)
         tags.duration = Double(vocals.count) / AudioIO.sampleRate
         var fileTags = tagsFromFileName(source, duration: tags.duration)
@@ -130,10 +136,13 @@ final class LyricsService: @unchecked Sendable {
     }
 
     private func transcribe(_ vocals: StereoAudio, language: String?, status: @escaping @Sendable (String) -> Void) async throws -> [(text: String, words: [HeardWord])] {
-        let model = LyricsModel.current
+        let model = modelOverride ?? LyricsModel.current
         let audio = try AudioIO.monoResampled(vocals, to: 16_000)
         let t0 = Date()
-        defer { lastModel = "\(model.label)，聽 \(Int(Date().timeIntervalSince(t0))) 秒" }
+        defer {
+            lastListenSeconds = Date().timeIntervalSince(t0)
+            lastModel = "\(model.label)，聽 \(Int(lastListenSeconds)) 秒"
+        }
         guard let name = model.whisperKitName else {
             // SenseVoice
             if !SenseVoiceEngine.ready { try await SenseVoiceEngine.download(status: status) }

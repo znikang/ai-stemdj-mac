@@ -50,6 +50,8 @@ final class Library: ObservableObject {
     @Published var songs: [Song] = []
     @Published var modelStatus = ""
     @Published var lyricsStatus: [String: String] = [:]   // song id -> what is happening now
+    @Published var compareStatus: [String: String] = [:]  // song id -> 模型比較 progress
+    private var compareWorker: Task<Void, Never>?
     @Published var lyricsEnabled: Bool = UserDefaults.standard.object(forKey: "lyricsEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(lyricsEnabled, forKey: "lyricsEnabled") }
     }
@@ -148,6 +150,89 @@ final class Library: ObservableObject {
     var hasWork: Bool { songs.contains { $0.status == .queued || $0.status.isBusy } }
 
     func lyricsURL(_ s: Song) -> URL { dir(s).appendingPathComponent("lyrics.json") }
+
+    // MARK: - 模型比較 (each model's result kept apart, scored against marked line starts)
+
+    struct CompareResult: Codable {
+        var model: String          // LyricsModel raw value
+        var seconds: Double        // listening time
+        var lyrics: SongLyricsOut
+    }
+
+    /// A line start marked by ear: line index and text in the reference lyrics, ms in this recording.
+    struct TruthMark: Codable, Hashable { var i: Int; var text: String; var ms: Int }
+
+    private func compareDir(_ s: Song) -> URL { dir(s).appendingPathComponent("compare", isDirectory: true) }
+    private func truthURL(_ s: Song) -> URL { dir(s).appendingPathComponent("truth.json") }
+
+    func compareResults(_ s: Song) -> [LyricsModel: CompareResult] {
+        var out: [LyricsModel: CompareResult] = [:]
+        for m in LyricsModel.allCases {
+            let u = compareDir(s).appendingPathComponent("\(m.rawValue).json")
+            if let d = try? Data(contentsOf: u), let r = try? JSONDecoder().decode(CompareResult.self, from: d) { out[m] = r }
+        }
+        return out
+    }
+
+    func truth(_ s: Song) -> [TruthMark] {
+        guard let d = try? Data(contentsOf: truthURL(s)) else { return [] }
+        return (try? JSONDecoder().decode([TruthMark].self, from: d)) ?? []
+    }
+
+    func saveTruth(_ s: Song, _ marks: [TruthMark]) {
+        if marks.isEmpty { try? FileManager.default.removeItem(at: truthURL(s)); return }
+        try? JSONEncoder().encode(marks.sorted { $0.ms < $1.ms }).write(to: truthURL(s))
+    }
+
+    /// Runs [models] one after another on the song's vocals, each listening afresh; results
+    /// go to compare/<model>.json (the song's own lyrics are not touched).
+    func compareModels(_ s: Song, _ models: [LyricsModel]) {
+        guard compareWorker == nil, s.status == .done else { return }
+        let id = s.id
+        let vocalsURL = stemFiles(s)[kStemNames.firstIndex(of: "vocals") ?? 3]
+        let src = URL(fileURLWithPath: s.sourcePath)
+        let outDir = compareDir(s)
+        compareWorker = Task { [weak self] in
+            let service = LyricsService()  // its own models: the lyrics queue may run meanwhile
+            try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+            let decode = Task.detached(priority: .utility) { try AudioIO.decode(vocalsURL) }
+            guard let vocals = try? await decode.value else {
+                await MainActor.run { self?.compareStatus[id] = "讀不到人聲軌" }
+                await MainActor.run { self?.compareWorker = nil }
+                return
+            }
+            for (k, m) in models.enumerated() {
+                let head = "\(k + 1)/\(models.count) \(m.label)"
+                await MainActor.run { self?.compareStatus[id] = head + "…" }
+                let status: @Sendable (String) -> Void = { msg in
+                    Task { @MainActor in self?.compareStatus[id] = "\(head)：\(msg)" }
+                }
+                let result = await Task.detached(priority: .utility) { () -> CompareResult? in
+                    guard var l = await service.makeLyrics(source: src, vocals: vocals, model: m, status: status) else { return nil }
+                    l.model = service.lastModel
+                    return CompareResult(model: m.rawValue, seconds: service.lastListenSeconds, lyrics: l)
+                }.value
+                if let r = result, let d = try? JSONEncoder().encode(r) {
+                    try? d.write(to: outDir.appendingPathComponent("\(m.rawValue).json"))
+                }
+                if Task.isCancelled { break }
+            }
+            await MainActor.run {
+                self?.compareStatus[id] = nil
+                self?.compareWorker = nil
+            }
+        }
+    }
+
+    func stopCompare() {
+        compareWorker?.cancel()
+    }
+
+    /// 用這個: a compared result becomes the song's lyrics.
+    func useCompareResult(_ s: Song, _ r: CompareResult) {
+        saveLyrics(s, r.lyrics)
+        update(s.id) { $0.lyrics = r.lyrics.source }
+    }
 
     func lyrics(_ s: Song) -> SongLyricsOut? {
         guard let d = try? Data(contentsOf: lyricsURL(s)) else { return nil }
