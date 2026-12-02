@@ -64,6 +64,13 @@ struct CompareSheet: View {
         .onAppear(perform: reload)
         .onChange(of: library.compareStatus[song.id]) { _, _ in reload() }
         .onChange(of: lyrics?.lines.count) { _, _ in evaluate() }
+        .onChange(of: player.isPlaying) { _, playing in
+            // Start marking where the song is, not at the first line.
+            guard playing, let ref = reference else { return }
+            let ms = Int(player.position * 1000)
+            if !ref.lines.indices.contains(next) || abs(ref.lines[next].t - ms) > 15_000,
+               let i = lineAt(ms, ref) { next = i }
+        }
         .onChange(of: lyrics?.trackName) { _, _ in evaluate() }
     }
 
@@ -276,7 +283,7 @@ struct CompareSheet: View {
             if let w = markWarning {
                 Text(w).font(.callout).foregroundStyle(.orange)
             }
-            Text("播放時，聽到藍色那句開始唱就按 ⏎，會自動換到下一句。點一行從那行開始標（播放跳到它前 3 秒）；右鍵可拿掉。標 5～10 句就夠，分散在主歌、副歌、間奏後最好。按鍵會比開口晚一點點，但每個模型都跟同一份答案比，一樣公平。")
+            Text("播放時，聽到藍色那句開始唱就按 ⏎，會自動換到下一句（從中間開始播，藍色會跳到正在唱的附近）。點一行從那行開始標（播放跳到它前 3 秒）；右鍵可拿掉。標 5～10 句就夠，分散在主歌、副歌、間奏後最好。按鍵會比開口晚一點點，但每個模型都跟同一份答案比，一樣公平。")
                 .font(.caption).foregroundStyle(.secondary)
             if let ref = reference {
                 ScrollViewReader { proxy in
@@ -336,9 +343,22 @@ struct CompareSheet: View {
         return "有 \(bad) 句標的時間怪怪的（比前一句早、同一時間，或離歌詞網站的時間超過 1 分鐘），可能是暫停時按了 ⏎ 或標錯句（現場版本來就差很多的話可以不管）。建議「清除答案」重標，不然「和答案平均差」不準。"
     }
 
+    /// The line being sung around `ms` by the song's current lyrics timing: the last
+    /// line (with words) starting before ms + 2 s. Used only to pick which line ⏎ marks
+    /// when the blue line is clearly not the one playing (started mid-song, seeked).
+    private func lineAt(_ ms: Int, _ ref: SongLyricsOut) -> Int? {
+        let sung = ref.lines.indices.filter { !ref.lines[$0].text.trimmingCharacters(in: .whitespaces).isEmpty }
+        return sung.last { ref.lines[$0].t <= ms + 2000 } ?? sung.first
+    }
+
     private func markNext() {
-        guard player.isPlaying, let ref = reference, ref.lines.indices.contains(next) else { return }
+        guard player.isPlaying, let ref = reference else { return }
         let ms = Int(player.position * 1000)
+        // The blue line is 15 s or more away from what is playing: ⏎ was pressed for
+        // another line (playing from the middle without clicking a line first).
+        if !ref.lines.indices.contains(next) || abs(ref.lines[next].t - ms) > 15_000,
+           let i = lineAt(ms, ref) { next = i }
+        guard ref.lines.indices.contains(next) else { return }
         marks.removeAll { $0.i == next }
         marks.append(Library.TruthMark(i: next, text: ref.lines[next].text, ms: ms))
         library.saveTruth(song, marks)
