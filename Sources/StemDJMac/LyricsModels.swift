@@ -3,18 +3,17 @@ import Foundation
 import StemCore
 
 /// What 對歌詞時間 listens with (設定 → 歌詞辨識模型), to compare on real songs:
-/// WhisperKit (Core ML) in several sizes, or SenseVoice-Small (sherpa-onnx; one pass
+/// WhisperKit (Core ML) large-v3 / turbo (small and base were dropped: clearly worse in
+/// the 模型比較 runs), or SenseVoice-Small (sherpa-onnx; one pass
 /// per chunk instead of token by token, much faster; zh / en / ja / ko / yue only).
 enum LyricsModel: String, CaseIterable, Identifiable {
-    case whisperLargeV3, whisperTurbo, whisperSmall, whisperBase, senseVoice
+    case whisperLargeV3, whisperTurbo, senseVoice
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .whisperLargeV3: return "Whisper large-v3"
         case .whisperTurbo: return "Whisper large-v3-turbo"
-        case .whisperSmall: return "Whisper small"
-        case .whisperBase: return "Whisper base"
         case .senseVoice: return "SenseVoice small"
         }
     }
@@ -23,8 +22,6 @@ enum LyricsModel: String, CaseIterable, Identifiable {
         switch self {
         case .whisperLargeV3: return "最準，日文、中文唱的歌最好（約 1 GB）"
         case .whisperTurbo: return "接近 large-v3，快好幾倍（約 630 MB）"
-        case .whisperSmall: return "快很多，聽寫準度降一些（約 220 MB）"
-        case .whisperBase: return "最快的 Whisper，較不準（約 150 MB）"
         case .senseVoice: return "中英日韓粵，非常快；其他語言聽不懂（約 240 MB）"
         }
     }
@@ -34,9 +31,20 @@ enum LyricsModel: String, CaseIterable, Identifiable {
         switch self {
         case .whisperLargeV3: return "openai_whisper-large-v3_947MB"
         case .whisperTurbo: return "openai_whisper-large-v3-v20240930_turbo_632MB"
-        case .whisperSmall: return "openai_whisper-small_216MB"
-        case .whisperBase: return "openai_whisper-base"
         case .senseVoice: return nil
+        }
+    }
+
+    /// Frees the disk of models no longer offered (small / base, about 370 MB), once.
+    static func removeDropped() {
+        let key = "droppedWhisperSmallBase"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let repo = docs.appendingPathComponent("huggingface/models/argmaxinc/whisperkit-coreml")
+        for name in ["openai_whisper-small_216MB", "openai_whisper-base"] {
+            try? fm.removeItem(at: repo.appendingPathComponent(name))
         }
     }
 

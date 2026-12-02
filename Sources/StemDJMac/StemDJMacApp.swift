@@ -11,6 +11,7 @@ struct StemDJMacApp: App {
     init() {
         // Also behave like a normal app when started as a bare executable (swift run).
         NSApplication.shared.setActivationPolicy(.regular)
+        LyricsModel.removeDropped()
     }
 
     var body: some Scene {
