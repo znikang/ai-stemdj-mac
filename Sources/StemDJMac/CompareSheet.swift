@@ -21,6 +21,10 @@ struct CompareSheet: View {
     /// 標準答案 (0) / 逐句對照 (1) / 聽寫原文 (2); the model shown in 聽寫原文.
     @State private var tab = 0
     @State private var shown: LyricsModel?
+    /// 用歌詞網站的時間當答案: looking it up / what came of it.
+    @State private var siteBusy = false
+    @State private var siteNote: String?
+    @State private var confirmSite = false
 
     /// One model's result against the reference lyrics (worked out once per change).
     struct Eval {
@@ -45,7 +49,7 @@ struct CompareSheet: View {
             GroupBox("1. 各模型獨立聽寫") { modelPicker }
             GroupBox("2. 結果（跟正確歌詞和標準答案比）") { resultTable }
             Picker("", selection: $tab) {
-                Text("標準答案（已標 \(marks.count) 句）").tag(0)
+                Text(marks.contains(where: { $0.site == true }) ? "標準答案（歌詞網站 \(marks.count) 句）" : "標準答案（已標 \(marks.count) 句）").tag(0)
                 Text("逐句對照").tag(1)
                 Text("聽寫原文").tag(2)
             }
@@ -161,6 +165,7 @@ struct CompareSheet: View {
     /// model: the median of (mark − model time) over all models' close lines, 0…0.4 s.
     /// Taken off before scoring, so 0.3 秒內 means the model, not the finger.
     private var keyLag: Double {
+        if marks.contains(where: { $0.site == true }) { return 0 }  // no finger involved
         var d: [Double] = []
         for e in evals.values where !e.lines.isEmpty {
             for m in marks where e.lines.indices.contains(m.i) {
@@ -293,10 +298,25 @@ struct CompareSheet: View {
                 if !marks.isEmpty {
                     Button("清除答案") {
                         marks = []
+                        siteNote = nil
                         library.saveTruth(song, [])
                     }
                 }
                 Spacer()
+                Button(siteBusy ? "查詢中…" : "用歌詞網站的時間當答案") {
+                    if marks.contains(where: { $0.site != true }) { confirmSite = true } else { useSiteTimes() }
+                }
+                .disabled(reference == nil || siteBusy)
+                .help("拿 LRCLIB 的每句時間當標準答案，不用手動標。只有歌詞網站的版本跟這個錄音一樣（同一個錄音室版）才準。")
+                .confirmationDialog("用歌詞網站的時間取代你標的 \(marks.count) 句答案？", isPresented: $confirmSite) {
+                    Button("取代") { useSiteTimes() }
+                    Button("取消", role: .cancel) {}
+                }
+            }
+            if let n = siteNote {
+                Text(n).font(.callout).foregroundStyle(.secondary)
+            } else if marks.contains(where: { $0.site == true }) {
+                Text("目前的答案是歌詞網站的時間（只有同一個錄音版本才準，分數當參考）。").font(.callout).foregroundStyle(.secondary)
             }
             if let w = markWarning {
                 Text(w).font(.callout).foregroundStyle(.orange)
@@ -349,7 +369,7 @@ struct CompareSheet: View {
     /// Marks that can't be right: earlier than a line before them, or far from where the
     /// lyrics site puts the line (e.g. ⏎ pressed while paused, or for the wrong line).
     private var markWarning: String? {
-        guard let ref = reference, !marks.isEmpty else { return nil }
+        guard let ref = reference, !marks.isEmpty, !marks.contains(where: { $0.site == true }) else { return nil }
         let sorted = marks.sorted { $0.i < $1.i }
         var bad = 0, last = Int.min
         for m in sorted {
@@ -359,6 +379,40 @@ struct CompareSheet: View {
         }
         guard bad > 0 else { return nil }
         return "有 \(bad) 句標的時間怪怪的（比前一句早、同一時間，或離歌詞網站的時間超過 1 分鐘），可能是暫停時按了 ⏎ 或標錯句（現場版本來就差很多的話可以不管）。建議「清除答案」重標，不然「和答案平均差」不準。"
+    }
+
+    /// 用歌詞網站的時間當答案: every line's LRC time from LRCLIB as the answer. The song's
+    /// lyrics are usually "aligned" (times from the vocals, not the site's), so the LRC is
+    /// fetched again and must have exactly these lines.
+    private func useSiteTimes() {
+        guard let ref = reference else { return }
+        let texts = ref.lines.map(\.text)
+        siteBusy = true
+        siteNote = nil
+        Task {
+            var times: [Int]?
+            if ref.source == "lrclib" {
+                times = ref.lines.map(\.t)
+            } else {
+                var hits = await LrcLib.search(title: ref.trackName, artist: ref.artistName)
+                if hits.isEmpty { hits = await LrcLib.search(q: "\(ref.artistName) \(ref.trackName)") }
+                for h in hits {
+                    guard let s = h.synced else { continue }
+                    let p = parseLRC(s)
+                    if p.map(\.1) == texts { times = p.map(\.0); break }
+                }
+            }
+            siteBusy = false
+            guard let t = times else {
+                siteNote = "歌詞網站上找不到跟這份歌詞一模一樣、而且有時間的版本，只能手動標。"
+                return
+            }
+            marks = ref.lines.indices
+                .filter { !texts[$0].trimmingCharacters(in: .whitespaces).isEmpty }
+                .map { Library.TruthMark(i: $0, text: texts[$0], ms: t[$0], site: true) }
+            library.saveTruth(song, marks)
+            siteNote = "已用歌詞網站的時間當答案（\(marks.count) 句）。只有同一個錄音版本才準；現場版、MV 版要手動標。"
+        }
     }
 
     /// The line being sung around `ms` by the song's current lyrics timing: the last
@@ -372,6 +426,7 @@ struct CompareSheet: View {
     private func markNext() {
         guard player.isPlaying, let ref = reference else { return }
         let ms = Int(player.position * 1000)
+        if marks.contains(where: { $0.site == true }) { marks = []; siteNote = nil }  // start over by ear
         // The blue line is 15 s or more away from what is playing: ⏎ was pressed for
         // another line (playing from the middle without clicking a line first).
         if !ref.lines.indices.contains(next) || abs(ref.lines[next].t - ms) > 15_000,

@@ -161,7 +161,9 @@ final class Library: ObservableObject {
     }
 
     /// A line start marked by ear: line index and text in the reference lyrics, ms in this recording.
-    struct TruthMark: Codable, Hashable { var i: Int; var text: String; var ms: Int }
+    /// A line start in this recording: marked by ear with ⏎, or (site = true) the lyrics
+    /// site's LRC time, when that LRC fits this recording.
+    struct TruthMark: Codable, Hashable { var i: Int; var text: String; var ms: Int; var site: Bool? = nil }
 
     private func compareDir(_ s: Song) -> URL { dir(s).appendingPathComponent("compare", isDirectory: true) }
     private func truthURL(_ s: Song) -> URL { dir(s).appendingPathComponent("truth.json") }
