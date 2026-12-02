@@ -263,7 +263,8 @@ struct CompareSheet: View {
                 Text(clock(Int(player.position * 1000))).monospacedDigit()
                 Button("這句開始了 ⏎") { markNext() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(reference == nil)
+                    .disabled(reference == nil || !player.isPlaying)
+                    .help(player.isPlaying ? "" : "先按播放，邊聽邊標")
                 if !marks.isEmpty {
                     Button("清除答案") {
                         marks = []
@@ -271,6 +272,9 @@ struct CompareSheet: View {
                     }
                 }
                 Spacer()
+            }
+            if let w = markWarning {
+                Text(w).font(.callout).foregroundStyle(.orange)
             }
             Text("播放時，聽到藍色那句開始唱就按 ⏎，會自動換到下一句。點一行從那行開始標（播放跳到它前 3 秒）；右鍵可拿掉。標 5～10 句就夠，分散在主歌、副歌、間奏後最好。按鍵會比開口晚一點點，但每個模型都跟同一份答案比，一樣公平。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -317,8 +321,23 @@ struct CompareSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Marks that can't be right: earlier than a line before them, or far from where the
+    /// lyrics site puts the line (e.g. ⏎ pressed while paused, or for the wrong line).
+    private var markWarning: String? {
+        guard let ref = reference, !marks.isEmpty else { return nil }
+        let sorted = marks.sorted { $0.i < $1.i }
+        var bad = 0, last = Int.min
+        for m in sorted {
+            let far = ref.lines.indices.contains(m.i) && abs(ref.lines[m.i].t - m.ms) > 60_000
+            if m.ms <= last || far { bad += 1 }
+            last = max(last, m.ms)
+        }
+        guard bad > 0 else { return nil }
+        return "有 \(bad) 句標的時間怪怪的（比前一句早、同一時間，或離歌詞網站的時間超過 1 分鐘），可能是暫停時按了 ⏎ 或標錯句（現場版本來就差很多的話可以不管）。建議「清除答案」重標，不然「和答案平均差」不準。"
+    }
+
     private func markNext() {
-        guard let ref = reference, ref.lines.indices.contains(next) else { return }
+        guard player.isPlaying, let ref = reference, ref.lines.indices.contains(next) else { return }
         let ms = Int(player.position * 1000)
         marks.removeAll { $0.i == next }
         marks.append(Library.TruthMark(i: next, text: ref.lines[next].text, ms: ms))
