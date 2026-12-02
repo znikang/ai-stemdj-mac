@@ -144,8 +144,26 @@ public func tagsFromFileName(_ url: URL, duration: Double) -> SongTags {
         } else {
             title = base.trimmingCharacters(in: .whitespaces)
         }
+        title = cleanVideoTitle(title)
     }
     return SongTags(title: title, artist: artist, album: "", duration: duration)
+}
+
+/// A video's title -> the song's: 「I for You」MV -> I for You; "Song" (Official Video) -> Song;
+/// a trailing MV / PV / Official Video / Lyric Video without brackets goes too.
+public func cleanVideoTitle(_ s: String) -> String {
+    var t = s
+    if let re = try? NSRegularExpression(pattern: "[「『“\"]([^」』”\"]+)[」』”\"]"),
+       let m = re.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)),
+       let r = Range(m.range(at: 1), in: t) {
+        t = String(t[r])
+    }
+    t = t.replacingOccurrences(of: #"\s*[(\[【][^)\]】]*(official|mv|pv|lyric|audio|video|live|官方|歌詞)[^)\]】]*[)\]】]"#,
+                               with: "", options: [.regularExpression, .caseInsensitive])
+    t = t.replacingOccurrences(of: #"\s*(official\s*)?(music\s*)?(mv|pv|m/v|video|lyric\s*video|audio)\s*$"#,
+                               with: "", options: [.regularExpression, .caseInsensitive])
+    let out = t.trimmingCharacters(in: .whitespaces)
+    return out.isEmpty ? s : out
 }
 
 // MARK: - LRCLIB
@@ -158,6 +176,21 @@ public struct LrcHit: Identifiable, Sendable {
     public var synced: String?
     public var plain: String?
     public var instrumental: Bool
+
+    public init(id: Int, trackName: String, artistName: String, duration: Double, synced: String?, plain: String?,
+                instrumental: Bool = false) {
+        self.id = id; self.trackName = trackName; self.artistName = artistName; self.duration = duration
+        self.synced = synced; self.plain = plain; self.instrumental = instrumental
+    }
+
+    /// Lyrics already chosen (a song's LRCLIB-based lyrics) as a hit to time again.
+    public init(lyrics l: SongLyricsOut) {
+        let lrc = l.lines.map { ln -> String in
+            let t = max(0, ln.t)
+            return String(format: "[%02d:%05.2f]", t / 60_000, Double(t % 60_000) / 1000) + ln.text
+        }.joined(separator: "\n")
+        self.init(id: 0, trackName: l.trackName, artistName: l.artistName, duration: 0, synced: lrc, plain: nil)
+    }
 }
 
 /// https://lrclib.net: free, open lyrics database (time-synced LRC), no key.

@@ -192,6 +192,11 @@ final class Library: ObservableObject {
         let vocalsURL = stemFiles(s)[kStemNames.firstIndex(of: "vocals") ?? 3]
         let src = URL(fileURLWithPath: s.sourcePath)
         let outDir = compareDir(s)
+        // The song's LRCLIB-based lyrics (found or picked by hand): every model is timed
+        // against the same text, so how much each heard and its line starts compare.
+        let reference: LrcHit? = lyrics(s).flatMap { l in
+            (l.source == "aligned" || l.source == "lrclib") && !l.lines.isEmpty ? LrcHit(lyrics: l) : nil
+        }
         compareWorker = Task { [weak self] in
             let service = LyricsService()  // its own models: the lyrics queue may run meanwhile
             try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
@@ -208,7 +213,8 @@ final class Library: ObservableObject {
                     Task { @MainActor in self?.compareStatus[id] = "\(head)：\(msg)" }
                 }
                 let result = await Task.detached(priority: .utility) { () -> CompareResult? in
-                    guard var l = await service.makeLyrics(source: src, vocals: vocals, model: m, status: status) else { return nil }
+                    guard var l = await service.makeLyrics(source: src, vocals: vocals, picked: reference, model: m,
+                                                           status: status) else { return nil }
                     l.model = service.lastModel
                     return CompareResult(model: m.rawValue, seconds: service.lastListenSeconds, lyrics: l)
                 }.value

@@ -138,7 +138,8 @@ final class LyricsService: @unchecked Sendable {
     private func transcribe(_ vocals: StereoAudio, language: String?, status: @escaping @Sendable (String) -> Void) async throws -> [(text: String, words: [HeardWord])] {
         let model = modelOverride ?? LyricsModel.current
         let audio = try AudioIO.monoResampled(vocals, to: 16_000)
-        let t0 = Date()
+        // Listening time only (not the first download / Core ML compile of a model).
+        var t0 = Date()
         defer {
             lastListenSeconds = Date().timeIntervalSince(t0)
             lastModel = "\(model.label)，聽 \(Int(lastListenSeconds)) 秒"
@@ -148,6 +149,7 @@ final class LyricsService: @unchecked Sendable {
             if !SenseVoiceEngine.ready { try await SenseVoiceEngine.download(status: status) }
             if senseVoice == nil { senseVoice = try SenseVoiceEngine() }
             guard let sv = senseVoice else { return [] }
+            t0 = Date()
             status("聽寫人聲軌（\(model.label)）…")
             return sv.transcribe(audio) { p in status("聽寫人聲軌（\(model.label)）\(Int(p * 100))%") }
         }
@@ -158,6 +160,7 @@ final class LyricsService: @unchecked Sendable {
             whisperName = name
         }
         guard let whisper else { return [] }
+        t0 = Date()
         status("聽寫人聲軌（\(model.label)）…")
         let options = DecodingOptions(language: language, detectLanguage: language == nil,
                                       wordTimestamps: true, chunkingStrategy: .vad)
