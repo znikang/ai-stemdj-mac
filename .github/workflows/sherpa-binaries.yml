@@ -1,0 +1,79 @@
+name: sherpa-onnx binaries
+
+# Run by hand once per sherpa-onnx version: repackages its official macOS static
+# builds as the two xcframeworks Package.swift's binaryTargets download (SenseVoice
+# lyrics engine), and publishes them as the release "sherpa-onnx-<version>".
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: sherpa-onnx version
+        default: "1.12.15"
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download sherpa-onnx's macOS builds
+        run: |
+          V=${{ inputs.version }}
+          R=https://github.com/k2-fsa/sherpa-onnx/releases/download/v$V
+          curl -fL --retry 3 -o x.tar.bz2 $R/sherpa-onnx-v$V-macos-xcframework-static.tar.bz2
+          curl -fL --retry 3 -o osx.tar.bz2 $R/sherpa-onnx-v$V-osx-universal2-static.tar.bz2
+          tar xjf x.tar.bz2
+          tar xjf osx.tar.bz2 sherpa-onnx-v$V-osx-universal2-static/lib/libonnxruntime.a
+      - name: Package
+        run: |
+          V=${{ inputs.version }}
+          cp -r sherpa-onnx-v$V-macos-xcframework-static/sherpa-onnx.xcframework SherpaOnnx.xcframework
+          printf 'module CSherpaOnnx {\n    header "sherpa-onnx/c-api/c-api.h"\n    export *\n}\n' \
+            > SherpaOnnx.xcframework/macos-arm64_x86_64/Headers/module.modulemap
+          mkdir -p OnnxRuntime.xcframework/macos-arm64_x86_64
+          cp sherpa-onnx-v$V-osx-universal2-static/lib/libonnxruntime.a OnnxRuntime.xcframework/macos-arm64_x86_64/
+          cat > OnnxRuntime.xcframework/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>AvailableLibraries</key>
+          	<array>
+          		<dict>
+          			<key>BinaryPath</key>
+          			<string>libonnxruntime.a</string>
+          			<key>LibraryIdentifier</key>
+          			<string>macos-arm64_x86_64</string>
+          			<key>LibraryPath</key>
+          			<string>libonnxruntime.a</string>
+          			<key>SupportedArchitectures</key>
+          			<array>
+          				<string>arm64</string>
+          				<string>x86_64</string>
+          			</array>
+          			<key>SupportedPlatform</key>
+          			<string>macos</string>
+          		</dict>
+          	</array>
+          	<key>CFBundlePackageType</key>
+          	<string>XFWK</string>
+          	<key>XCFrameworkFormatVersion</key>
+          	<string>1.0</string>
+          </dict>
+          </plist>
+          PLIST
+          sed -i 's/^          //' OnnxRuntime.xcframework/Info.plist
+          zip -qry SherpaOnnx.xcframework.zip SherpaOnnx.xcframework
+          zip -qry OnnxRuntime.xcframework.zip OnnxRuntime.xcframework
+          sha256sum *.zip | tee checksums.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${{ inputs.version }}
+          gh release delete sherpa-onnx-$V --yes --cleanup-tag -R ${{ github.repository }} || true
+          gh release create sherpa-onnx-$V -R ${{ github.repository }} --prerelease \
+            --title "sherpa-onnx $V (SenseVoice on the Mac)" \
+            --notes "Binary dependencies of Package.swift (not an app release): sherpa-onnx v$V's official macOS static builds as xcframeworks. SherpaOnnx.xcframework: sherpa-onnx (Apache-2.0) + a module map for its C API. OnnxRuntime.xcframework: ONNX Runtime from the same build (MIT). SHA-256: $(tr '\n' ' ' < checksums.txt)" \
+            SherpaOnnx.xcframework.zip OnnxRuntime.xcframework.zip checksums.txt
