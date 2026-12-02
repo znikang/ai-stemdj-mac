@@ -151,12 +151,13 @@ final class Library: ObservableObject {
 
     func lyricsURL(_ s: Song) -> URL { dir(s).appendingPathComponent("lyrics.json") }
 
-    // MARK: - 模型比較 (each model's result kept apart, scored against marked line starts)
+    // MARK: - 模型比較 (each model transcribes on its own; scored afterwards against the lyrics)
 
+    /// What one model heard of the song, on its own (no lyrics looked up, no language hint).
     struct CompareResult: Codable {
         var model: String          // LyricsModel raw value
         var seconds: Double        // listening time
-        var lyrics: SongLyricsOut
+        var heard: [LyricsService.HeardLine]
     }
 
     /// A line start marked by ear: line index and text in the reference lyrics, ms in this recording.
@@ -184,49 +185,40 @@ final class Library: ObservableObject {
         try? JSONEncoder().encode(marks.sorted { $0.ms < $1.ms }).write(to: truthURL(s))
     }
 
-    /// Runs [models] one after another on the song's vocals, each listening afresh; results
-    /// go to compare/<model>.json (the song's own lyrics are not touched).
+    /// Runs [models] one after another on the song's vocals, each transcribing on its own;
+    /// results go to compare/<model>.json (the song's lyrics are not touched).
     func compareModels(_ s: Song, _ models: [LyricsModel]) {
         guard compareWorker == nil, s.status == .done else { return }
         let id = s.id
         let vocalsURL = stemFiles(s)[kStemNames.firstIndex(of: "vocals") ?? 3]
-        let src = URL(fileURLWithPath: s.sourcePath)
         let outDir = compareDir(s)
-        // The song's LRCLIB-based lyrics (found or picked by hand): every model is timed
-        // against the same text, so how much each heard and its line starts compare.
-        let reference: LrcHit? = lyrics(s).flatMap { l in
-            (l.source == "aligned" || l.source == "lrclib") && !l.lines.isEmpty ? LrcHit(lyrics: l) : nil
-        }
         compareWorker = Task { [weak self] in
             let service = LyricsService()  // its own models: the lyrics queue may run meanwhile
             try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
             let decode = Task.detached(priority: .utility) { try AudioIO.decode(vocalsURL) }
             guard let vocals = try? await decode.value else {
-                await MainActor.run { self?.compareStatus[id] = "讀不到人聲軌" }
-                await MainActor.run { self?.compareWorker = nil }
+                self?.compareStatus[id] = nil
+                self?.compareWorker = nil
                 return
             }
             for (k, m) in models.enumerated() {
                 let head = "\(k + 1)/\(models.count) \(m.label)"
-                await MainActor.run { self?.compareStatus[id] = head + "…" }
+                self?.compareStatus[id] = head + "…"
                 let status: @Sendable (String) -> Void = { msg in
                     Task { @MainActor in self?.compareStatus[id] = "\(head)：\(msg)" }
                 }
                 let result = await Task.detached(priority: .utility) { () -> CompareResult? in
-                    guard var l = await service.makeLyrics(source: src, vocals: vocals, picked: reference, model: m,
-                                                           status: status) else { return nil }
-                    l.model = service.lastModel
-                    return CompareResult(model: m.rawValue, seconds: service.lastListenSeconds, lyrics: l)
+                    guard let heard = try? await service.transcribeOnly(vocals, model: m, status: status) else { return nil }
+                    return CompareResult(model: m.rawValue, seconds: service.lastListenSeconds,
+                                         heard: heard.map { LyricsService.HeardLine(text: $0.text, words: $0.words) })
                 }.value
                 if let r = result, let d = try? JSONEncoder().encode(r) {
                     try? d.write(to: outDir.appendingPathComponent("\(m.rawValue).json"))
                 }
                 if Task.isCancelled { break }
             }
-            await MainActor.run {
-                self?.compareStatus[id] = nil
-                self?.compareWorker = nil
-            }
+            self?.compareStatus[id] = nil
+            self?.compareWorker = nil
         }
     }
 
@@ -234,10 +226,22 @@ final class Library: ObservableObject {
         compareWorker?.cancel()
     }
 
-    /// 用這個: a compared result becomes the song's lyrics.
-    func useCompareResult(_ s: Song, _ r: CompareResult) {
-        saveLyrics(s, r.lyrics)
-        update(s.id) { $0.lyrics = r.lyrics.source }
+    /// 用這個: the song's lyrics from what this model heard: the reference lyrics timed by
+    /// it, or (no reference) its own transcript.
+    func useCompareResult(_ s: Song, _ r: CompareResult, reference: SongLyricsOut?) -> SongLyricsOut {
+        let heard = r.heard.map { (text: $0.text, words: $0.words) }
+        let label = (LyricsModel(rawValue: r.model)?.label ?? r.model) + "，聽 \(Int(r.seconds)) 秒"
+        var out: SongLyricsOut
+        if let ref = reference, !ref.lines.isEmpty {
+            let a = LyricsAligner.align(lines: ref.lines.map(\.text), lrcTimes: ref.lines.map(\.t), heard: heard.flatMap(\.words))
+            out = SongLyricsOut(source: "aligned", trackName: ref.trackName, artistName: ref.artistName, matched: a.matched, lines: a.lines)
+        } else {
+            out = SongLyricsOut(source: "whisper", trackName: s.title, artistName: "", lines: LyricsAligner.linesFromWhisper(heard))
+        }
+        out.model = label
+        saveLyrics(s, out)
+        update(s.id) { $0.lyrics = out.source }
+        return out
     }
 
     func lyrics(_ s: Song) -> SongLyricsOut? {

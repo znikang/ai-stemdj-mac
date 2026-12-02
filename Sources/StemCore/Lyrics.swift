@@ -292,6 +292,24 @@ public struct HeardWord: Codable, Sendable {
 }
 
 public enum LyricsAligner {
+    /// Character error rate of [heard] against [reference] (edit distance / reference length),
+    /// on letters and digits after normalize (so 繁/简 and カタカナ/ひらがな don't count).
+    public static func errorRate(reference: String, heard: String) -> Double? {
+        let r = Array(normalize(reference).filter { $0.isLetter || $0.isNumber })
+        let h = Array(normalize(heard).filter { $0.isLetter || $0.isNumber })
+        guard !r.isEmpty else { return nil }
+        var prev = Array(0...h.count)
+        var cur = [Int](repeating: 0, count: h.count + 1)
+        for i in 1...r.count {
+            cur[0] = i
+            for j in stride(from: 1, through: h.count, by: 1) {
+                cur[j] = r[i - 1] == h[j - 1] ? prev[j - 1] : 1 + min(prev[j - 1], prev[j], cur[j - 1])
+            }
+            swap(&prev, &cur)
+        }
+        return Double(prev[h.count]) / Double(r.count)
+    }
+
     /// Matching key: NFKC, lower case, katakana -> hiragana, traditional -> simplified.
     static func normalize(_ s: String) -> String {
         var t = s.precomposedStringWithCompatibilityMapping.lowercased()

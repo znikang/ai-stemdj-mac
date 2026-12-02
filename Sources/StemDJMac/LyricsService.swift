@@ -113,6 +113,14 @@ final class LyricsService: @unchecked Sendable {
                              lines: LyricsAligner.linesFromWhisper(heard), note: note)
     }
 
+    /// 模型比較: [model] alone on the vocals: no lyrics looked up, no language hint.
+    func transcribeOnly(_ vocals: StereoAudio, model: LyricsModel,
+                        status: @escaping @Sendable (String) -> Void) async throws -> [(text: String, words: [HeardWord])] {
+        modelOverride = model
+        defer { modelOverride = nil }
+        return try await transcribe(vocals, language: nil, status: status)
+    }
+
     // MARK: - Whisper
 
     /// Main language of a lyrics text: kana -> ja, hangul -> ko, han -> zh, else en.
