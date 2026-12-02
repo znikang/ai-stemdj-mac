@@ -227,10 +227,11 @@ private struct LyricsPane: View {
 
     private var sourceText: String {
         guard let l = lyrics else { return "" }
+        let how = l.model.map { " · \($0)" } ?? ""  // which recognizer, how long
         switch l.source {
-        case "aligned": return "LRCLIB 歌詞 · 時間對人聲（\(Int(l.matched * 100))% 對上）"
-        case "lrclib": return "LRCLIB（逐行時間）"
-        default: return "Whisper 聽寫（可能有錯字）" + (l.note.map { " · \($0)" } ?? "")
+        case "aligned": return "LRCLIB 歌詞 · 時間對人聲（\(Int(l.matched * 100))% 對上）" + how
+        case "lrclib": return "LRCLIB（逐行時間）" + how
+        default: return "聽寫（可能有錯字）" + (l.note.map { " · \($0)" } ?? "") + how
         }
     }
 

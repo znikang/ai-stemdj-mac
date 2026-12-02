@@ -13,10 +13,13 @@ import WhisperKit
 ///      was heard
 ///   5. still nothing: the recognised text itself ("whisper")
 final class LyricsService: @unchecked Sendable {
-    /// Full large-v3: clearly better than the turbo variants on sung Japanese/Chinese.
-    /// (Names are matched as "*<name>/*" against argmaxinc/whisperkit-coreml.)
-    static let model = "openai_whisper-large-v3_947MB"
+    /// The recognizer: 設定 → 歌詞辨識模型 (LyricsModel). Full large-v3 by default: clearly
+    /// better than the turbo variants on sung Japanese/Chinese.
     private var whisper: WhisperKit?
+    private var whisperName: String?
+    private var senseVoice: SenseVoiceEngine?
+    /// Which model the last makeLyrics listened with and for how long (SongLyricsOut.model).
+    private(set) var lastModel: String?
 
     /// What Whisper heard, kept in the song folder so picking other lyrics by hand
     /// only re-times them (no second transcription).
@@ -48,6 +51,7 @@ final class LyricsService: @unchecked Sendable {
         }
 
         var heard: [(text: String, words: [HeardWord])] = []
+        lastModel = nil
         if picked != nil, let c = heardCache, let d = try? Data(contentsOf: c),
            let cached = try? JSONDecoder().decode([HeardLine].self, from: d) {
             heard = cached.map { (text: $0.text, words: $0.words) }
@@ -126,13 +130,26 @@ final class LyricsService: @unchecked Sendable {
     }
 
     private func transcribe(_ vocals: StereoAudio, language: String?, status: @escaping @Sendable (String) -> Void) async throws -> [(text: String, words: [HeardWord])] {
-        if whisper == nil {
-            status("第一次使用：下載並準備 Whisper 模型（約 1 GB）…")
-            whisper = try await WhisperKit(WhisperKitConfig(model: Self.model))
+        let model = LyricsModel.current
+        let audio = try AudioIO.monoResampled(vocals, to: 16_000)
+        let t0 = Date()
+        defer { lastModel = "\(model.label)，聽 \(Int(Date().timeIntervalSince(t0))) 秒" }
+        guard let name = model.whisperKitName else {
+            // SenseVoice
+            if !SenseVoiceEngine.ready { try await SenseVoiceEngine.download(status: status) }
+            if senseVoice == nil { senseVoice = try SenseVoiceEngine() }
+            guard let sv = senseVoice else { return [] }
+            status("聽寫人聲軌（\(model.label)）…")
+            return sv.transcribe(audio) { p in status("聽寫人聲軌（\(model.label)）\(Int(p * 100))%") }
+        }
+        if whisper == nil || whisperName != name {
+            status("第一次使用 \(model.label)：下載並準備模型…")
+            whisper = nil
+            whisper = try await WhisperKit(WhisperKitConfig(model: name))
+            whisperName = name
         }
         guard let whisper else { return [] }
-        status("聽寫人聲軌（Whisper）…")
-        let audio = try AudioIO.monoResampled(vocals, to: 16_000)
+        status("聽寫人聲軌（\(model.label)）…")
         let options = DecodingOptions(language: language, detectLanguage: language == nil,
                                       wordTimestamps: true, chunkingStrategy: .vad)
         let results = try await whisper.transcribe(audioArray: audio, decodeOptions: options)

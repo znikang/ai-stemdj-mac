@@ -70,6 +70,7 @@ struct SettingsView: View {
     @EnvironmentObject var library: Library
     @AppStorage("geniusToken") private var geniusToken = ""
     @AppStorage("menuBarOnly") private var menuBarOnly = true
+    @AppStorage("lyricsModel") private var lyricsModel = LyricsModel.whisperLargeV3.rawValue
     var body: some View {
         Form {
             Picker("執行裝置", selection: $library.computeUnits) {
@@ -84,8 +85,14 @@ struct SettingsView: View {
             Text("手機連線和分軌排隊會繼續跑；按右上角的波形圖示打開。")
                 .font(.caption).foregroundStyle(.secondary)
             Divider()
-            Toggle("分完自動做逐字歌詞（Whisper）", isOn: $library.lyricsEnabled)
-            Text("先從 LRCLIB 找歌詞，再用人聲軌對時間；第一次會下載約 1 GB 的 Whisper 模型。")
+            Toggle("分完自動做逐字歌詞", isOn: $library.lyricsEnabled)
+            Text("先從 LRCLIB 找歌詞，再用人聲軌對時間；第一次用某個模型會先下載。")
+                .font(.caption).foregroundStyle(.secondary)
+            Picker("歌詞辨識模型", selection: $lyricsModel) {
+                ForEach(LyricsModel.allCases) { m in Text(m.label).tag(m.rawValue) }
+            }
+            Text((LyricsModel(rawValue: lyricsModel) ?? .whisperLargeV3).note +
+                 "。換了之後在歌曲頁按「重新對時間」就會用新的；歌詞來源那行會寫用了哪個、聽了幾秒。")
                 .font(.caption).foregroundStyle(.secondary)
             Toggle("分完順便抓和弦和調性", isOn: $library.chordsEnabled)
             Text("用貝斯、吉他、鋼琴、其他軌辨識（不含人聲和鼓），每拍一個和弦，顯示在歌詞上方；一首約幾秒。已分好的歌可在歌曲頁按「抓和弦」。")
@@ -94,7 +101,7 @@ struct SettingsView: View {
             Text("沒有歌名時，用聽到的歌詞在 Genius 反查歌名（只拿歌名和歌手，歌詞仍從 LRCLIB 拿）。不填 token 就用 Genius 網站本身的搜尋。")
                 .font(.caption).foregroundStyle(.secondary)
             Divider()
-            Text("模型：BS-RoFormer SW（jarredou），CC-BY-NC-SA-4.0，僅限非商業用途。MP3 編碼：LAME（LGPL）。歌詞時間：WhisperKit（MIT）、OpenAI Whisper（MIT）。和弦：BTC（Jonggwon Park，MIT）。")
+            Text("模型：BS-RoFormer SW（jarredou），CC-BY-NC-SA-4.0，僅限非商業用途。MP3 編碼：LAME（LGPL）。歌詞時間：WhisperKit（MIT）、OpenAI Whisper（MIT）、SenseVoice（FunASR 模型授權）經 sherpa-onnx（Apache-2.0）與 ONNX Runtime（MIT）。和弦：BTC（Jonggwon Park，MIT）。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(20)

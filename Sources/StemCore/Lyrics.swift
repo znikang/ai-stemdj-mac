@@ -28,6 +28,8 @@ public struct SongLyricsOut: Codable {
     public var lines: [LyricLineOut]
     /// Why LRCLIB's lyrics were not used (whisper only), for the label.
     public var note: String?
+    /// The recognizer and how it did ("SenseVoice small，聽 12 秒"), to compare models.
+    public var model: String?
     /// User shift, ms (+ = later). Same field as the phones' lyrics.
     public var offsetMs: Int?
     /// "This line starts now" marks: [line index, ms in this recording]. Between marks

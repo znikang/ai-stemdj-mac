@@ -333,8 +333,9 @@ final class Library: ObservableObject {
         let result: String = await Task.detached(priority: .utility) {
             do {
                 let vocals = try AudioIO.decode(vocalsURL)
-                guard let l = await service.makeLyrics(source: src, vocals: vocals, picked: choice, heardCache: heardCache,
+                guard var l = await service.makeLyrics(source: src, vocals: vocals, picked: choice, heardCache: heardCache,
                                                        status: status) else { return "none" }
+                if let m = service.lastModel { l.model = m }  // which recognizer, how long (to compare)
                 let enc = JSONEncoder()
                 enc.outputFormatting = [.withoutEscapingSlashes]
                 try enc.encode(l).write(to: out)
