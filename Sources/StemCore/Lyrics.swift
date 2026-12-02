@@ -496,6 +496,17 @@ public enum LyricsAligner {
         }
         // Keep time non-decreasing.
         for k in 1..<max(1, n) where (times[k] ?? 0) < (times[k - 1] ?? 0) { times[k] = times[k - 1] }
+        // Line starts from the LRC plus the offset the heard lines around agree on (see
+        // alignSnapToLrc), from each heard line's start as placed above.
+        if let lt = lrcTimes, lt.count >= lines.count, n > 0 {
+            var start = [Double?](repeating: nil, count: lines.count)
+            for k in 0..<n {
+                let li = lu[k].line
+                guard matchedLines.contains(li), let t = times[k] else { continue }
+                start[li] = min(start[li] ?? t, t)
+            }
+            alignSnapToLrc(lu.map { $0.line }, &times, lt, lines.count, start)
+        }
 
         var out: [LyricLineOut] = []
         for (li, text) in lines.enumerated() {
@@ -590,6 +601,42 @@ private func alignLocalOffsets(_ off: [Double?]) -> [Double] {
         out[li] = agree[agree.count / 2]
     }
     return out
+}
+
+/// Line starts from the LRC: each line at its LRC time plus the offset the heard lines
+/// around it agree on (alignLocalOffsets), not at its own heard start. When the LRC fits
+/// the recording its times beat any one recognised line (a misheard first word or a
+/// stray match pulls a line 1-2 s off); a stretch the recording shifts as a whole (a
+/// live solo, an LRC that drifts) still moves, because several neighbours agree on it.
+/// Each line's units move with it. Same as LyricsAligner.kt snapToLrc.
+private func alignSnapToLrc(_ unitLine: [Int], _ times: inout [Double?], _ lt: [Int], _ count: Int, _ heardStart: [Double?]) {
+    var off = [Double?](repeating: nil, count: count)
+    for li in 0..<count { if let h = heardStart[li] { off[li] = h - Double(lt[li]) / 1000 } }
+    guard off.compactMap({ $0 }).count >= 3 else { return }
+    let local = alignLocalOffsets(off)
+    // heard lines: what their neighbours agree on; unheard: a neighbour's (on its side of a solo)
+    let smooth = alignFillOffsets((0..<count).map { i -> Double? in off[i] != nil ? local[i] : nil }, lt)
+    let target = (0..<count).map { Double(lt[$0]) / 1000 + smooth[$0] }
+    var first = [Int](repeating: -1, count: count)
+    for k in unitLine.indices where first[unitLine[k]] < 0 { first[unitLine[k]] = k }
+    for li in 0..<count {
+        let f = first[li]
+        guard f >= 0, let tf = times[f] else { continue }
+        let delta = target[li] - tf
+        for k in unitLine.indices where unitLine[k] == li { times[k] = (times[k] ?? tf) + delta }
+    }
+    // A line must end before the next one starts: squeeze its tail.
+    for li in 0..<count {
+        guard let next = (li + 1..<max(li + 1, count)).first(where: { first[$0] >= 0 }) else { continue }
+        let nextStart = target[next]
+        let idx = unitLine.indices.filter { unitLine[$0] == li }
+        guard let a = idx.first, let b = idx.last, let start = times[a], let end = times[b] else { continue }
+        let room = nextStart - 0.1 - start
+        if end - start > room && room > 0 {
+            let scale = room / (end - start)
+            for k in idx { times[k] = start + ((times[k] ?? start) - start) * scale }
+        }
+    }
 }
 
 /// Offsets for every line: heard lines keep theirs; an unheard line takes the previous
