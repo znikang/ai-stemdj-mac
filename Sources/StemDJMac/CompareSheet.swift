@@ -150,17 +150,35 @@ struct CompareSheet: View {
                     }
                 }
             }
-            Text("字錯率：聽寫和正確歌詞差幾成（越低越好；繁簡、片假名平假名不算錯，日文漢字和假名寫法不同會算錯）。聽到歌詞：正確歌詞有幾成出現在聽寫裡。和答案：用該模型的時間排正確歌詞，每句開頭跟你標的差多少。")
+            Text("字錯率：聽寫和正確歌詞差幾成（越低越好；繁簡、片假名平假名不算錯，日文漢字和假名寫法不同會算錯）。聽到歌詞：正確歌詞有幾成出現在聽寫裡。和答案：用該模型的時間排正確歌詞，每句開頭跟你標的差多少" +
+                 (keyLag > 0 ? String(format: "（已扣掉按 ⏎ 的反應時間 %.2f 秒）。", keyLag) : "。"))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// How much later than the singing ⏎ gets pressed (reaction time), the same for every
+    /// model: the median of (mark − model time) over all models' close lines, 0…0.4 s.
+    /// Taken off before scoring, so 0.3 秒內 means the model, not the finger.
+    private var keyLag: Double {
+        var d: [Double] = []
+        for e in evals.values where !e.lines.isEmpty {
+            for m in marks where e.lines.indices.contains(m.i) {
+                let x = Double(m.ms - e.lines[m.i].t) / 1000
+                if abs(x) < 1.5 { d.append(x) }
+            }
+        }
+        guard d.count >= 4 else { return 0 }
+        d.sort()
+        return min(0.4, max(0, d[d.count / 2]))
+    }
+
     private func score(_ lines: [LyricLineOut]) -> Score? {
         guard !lines.isEmpty else { return nil }
+        let lag = keyLag
         var errs: [Double] = []
         for m in marks where lines.indices.contains(m.i) {
-            errs.append(abs(Double(lines[m.i].t - m.ms)) / 1000)
+            errs.append(abs(Double(m.ms - lines[m.i].t) / 1000 - lag))
         }
         guard !errs.isEmpty else { return nil }
         let n = Double(errs.count)
@@ -178,7 +196,7 @@ struct CompareSheet: View {
 
     private func color(_ t: Int, _ truth: Int?) -> Color {
         guard let truth else { return .primary }
-        let d = abs(t - truth)
+        let d = abs(truth - Int(keyLag * 1000) - t)
         return d <= 300 ? .green : (d <= 1000 ? .orange : .red)
     }
 
