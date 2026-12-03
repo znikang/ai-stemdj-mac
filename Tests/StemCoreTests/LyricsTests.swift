@@ -18,9 +18,11 @@ final class LyricsTests: XCTestCase {
         ]
         let r = LyricsAligner.align(lines: lines, lrcTimes: [1000, 5000, 9000], heard: heard)
         XCTAssertEqual(r.lines.count, 3)
-        XCTAssertEqual(r.lines[0].t, 10000, accuracy: 50)          // from the vocals, not the LRC
+        // Line starts: the LRC's, moved by the offset the neighbouring heard lines agree on
+        // (9 / 10 / 11 s here -> 10 s each), so the site's spacing between lines is kept.
+        XCTAssertEqual(r.lines[0].t, 11000, accuracy: 50)
         XCTAssertEqual(r.lines[1].t, 15000, accuracy: 50)
-        XCTAssertEqual(r.lines[2].t, 20000, accuracy: 50)
+        XCTAssertEqual(r.lines[2].t, 19000, accuracy: 50)
         XCTAssertEqual(r.lines[2].words.map(\.w), ["Hello", "world", "again"])
         // unheard "海邊" stays right after "去" (15.5 s), not spread into the pause
         let hai = r.lines[1].words[3]
@@ -88,6 +90,7 @@ final class LyricsTests: XCTestCase {
         }
         let r = LyricsAligner.align(lines: ["あいうえお", "かきくけこ", "さしすせそ"], lrcTimes: [10000, 20000, 30000], heard: heard)
         XCTAssertEqual(r.matched, 1, accuracy: 1e-9)
-        XCTAssertEqual(r.lines.map(\.t), [14000, 24500, 33000])
+        // The offset the lines agree on (4 / 4.5 / 3 s -> 4 s) moves every LRC time.
+        XCTAssertEqual(r.lines.map(\.t), [14000, 24000, 34000])
     }
 }
