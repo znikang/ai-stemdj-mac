@@ -100,7 +100,8 @@ final class SenseVoiceEngine: @unchecked Sendable {
 
     private let recognizer: OpaquePointer
 
-    init(threads: Int = 4) throws {
+    /// `language`: zh / en / ja / ko / yue, or "auto" (detected per chunk).
+    init(threads: Int = 4, language: String = "auto") throws {
         // C strings for the config (freed once the recognizer has copied them).
         var owned: [UnsafeMutablePointer<CChar>] = []
         func c(_ s: String) -> UnsafePointer<CChar> {
@@ -117,7 +118,7 @@ final class SenseVoiceEngine: @unchecked Sendable {
         config.model_config.debug = 0
         config.model_config.provider = c("cpu")
         config.model_config.sense_voice.model = c(Self.modelFile.path)
-        config.model_config.sense_voice.language = c("auto")
+        config.model_config.sense_voice.language = c(language)
         config.model_config.sense_voice.use_itn = 0
         config.decoding_method = c("greedy_search")
         guard let r = SherpaOnnxCreateOfflineRecognizer(&config) else { throw CocoaError(.featureUnsupported) }
@@ -127,7 +128,7 @@ final class SenseVoiceEngine: @unchecked Sendable {
     deinit { SherpaOnnxDestroyOfflineRecognizer(recognizer) }
 
     /// 16 kHz mono -> what was sung, with a time per token (the same shape Whisper gives).
-    /// The language is detected per chunk (SenseVoice's "auto").
+    /// The language: the one it was made with ("auto": detected per chunk).
     func transcribe(_ audio: [Float], progress: (Double) -> Void) -> [(text: String, words: [HeardWord])] {
         var tokens: [(text: String, start: Double)] = []
         let parts = Self.chunks(audio, maxSec: 25)

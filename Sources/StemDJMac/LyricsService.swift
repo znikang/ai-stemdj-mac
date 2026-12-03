@@ -17,6 +17,7 @@ final class LyricsService: @unchecked Sendable {
     private var whisper: WhisperKit?
     private var whisperName: String?
     private var senseVoice: SenseVoiceEngine?
+    private var senseVoiceLanguage = ""
     /// Which model the last makeLyrics listened with and for how long (SongLyricsOut.model).
     private(set) var lastModel: String?
     private(set) var lastListenSeconds: Double = 0
@@ -93,6 +94,25 @@ final class LyricsService: @unchecked Sendable {
                 ? (h.plain ?? "").components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                 : synced.map(\.1)
             let times = synced.isEmpty ? nil : synced.map(\.0)
+            var heard = heard
+            // English lines among Japanese (...) ones: heard again in English for those.
+            if !heard.isEmpty, let en = Self.englishLines(lines, times: times), let times {
+                let cache = heardCache.map { URL(fileURLWithPath: $0.path + ".en") }
+                var english: [(text: String, words: [HeardWord])]?
+                if let c = cache, let d = try? Data(contentsOf: c),
+                   let cached = try? JSONDecoder().decode([HeardLine].self, from: d) {
+                    english = cached.map { (text: $0.text, words: $0.words) }
+                } else {
+                    status("歌詞有英文段落：再用英文聽一次…")
+                    english = try? await transcribe(vocals, language: "en", status: status)
+                    if let e = english, let c = cache {
+                        try? JSONEncoder().encode(e.map { HeardLine(text: $0.text, words: $0.words) }).write(to: c)
+                    }
+                }
+                if let english, !english.isEmpty {
+                    heard = Self.mergeByLine(main: heard, english: english, times: times, englishLines: en)
+                }
+            }
             if !heard.isEmpty {
                 let r = LyricsAligner.align(lines: lines, lrcTimes: times, heard: heard.flatMap(\.words))
                 // With LRC line times a weak match falls back to them; plain LRCLIB text
@@ -118,6 +138,39 @@ final class LyricsService: @unchecked Sendable {
         modelOverride = model
         defer { modelOverride = nil }
         return try await transcribe(vocals, language: nil, status: status)
+    }
+
+    // MARK: - songs mixing languages
+
+    /// Lyrics in one language with English lines among them (a Japanese song with an
+    /// English chorus...): which lines are English, or nil (one language, or no LRC
+    /// times to tell where each line is sung). Forced to the main language the English
+    /// comes out as katakana and matches nothing, so those lines are heard again in English.
+    static func englishLines(_ lines: [String], times: [Int]?) -> [Bool]? {
+        guard let times, times.count == lines.count,
+              let main = language(of: lines.joined(separator: " ")), main != "en" else { return nil }
+        let en = lines.map { language(of: $0) == "en" }
+        guard en.filter({ $0 }).count >= 2, en.filter({ !$0 }).count >= 2 else { return nil }
+        return en
+    }
+
+    /// Each LRC line takes the words heard in its own language: `main` (the lyrics'
+    /// language) or `english`.
+    static func mergeByLine(main: [(text: String, words: [HeardWord])], english: [(text: String, words: [HeardWord])],
+                            times: [Int], englishLines: [Bool]) -> [(text: String, words: [HeardWord])] {
+        func englishAt(_ t: Double) -> Bool {
+            // The line that started last (a little early counts).
+            guard let i = times.lastIndex(where: { Double($0) / 1000 <= t + 0.3 }) else { return false }
+            return englishLines[i]
+        }
+        func keep(_ segs: [(text: String, words: [HeardWord])], _ en: Bool) -> [(text: String, words: [HeardWord])] {
+            segs.compactMap { seg in
+                let w = seg.words.filter { englishAt($0.start) == en }
+                if w.isEmpty { return nil }
+                return (w.count == seg.words.count ? seg.text : w.map(\.text).joined(separator: " "), w)
+            }
+        }
+        return (keep(main, false) + keep(english, true)).sorted { ($0.words.first?.start ?? 0) < ($1.words.first?.start ?? 0) }
     }
 
     // MARK: - Whisper
@@ -154,7 +207,13 @@ final class LyricsService: @unchecked Sendable {
         guard let name = model.whisperKitName else {
             // SenseVoice
             if !SenseVoiceEngine.ready { try await SenseVoiceEngine.download(status: status) }
-            if senseVoice == nil { senseVoice = try SenseVoiceEngine() }
+            // The lyrics' language (as on the phones); none known: SenseVoice detects it.
+            let lang = language.flatMap { ["zh", "en", "ja", "ko", "yue"].contains($0) ? $0 : nil } ?? "auto"
+            if senseVoice == nil || senseVoiceLanguage != lang {
+                senseVoice = nil
+                senseVoice = try SenseVoiceEngine(language: lang)
+                senseVoiceLanguage = lang
+            }
             guard let sv = senseVoice else { return [] }
             t0 = Date()
             status("聽寫人聲軌（\(model.label)）…")
