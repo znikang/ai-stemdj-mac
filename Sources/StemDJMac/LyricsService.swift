@@ -58,6 +58,7 @@ final class LyricsService: @unchecked Sendable {
 
         var heard: [(text: String, words: [HeardWord])] = []
         lastModel = nil
+        lastListenSeconds = 0
         if picked != nil, let c = heardCache, let d = try? Data(contentsOf: c),
            let cached = try? JSONDecoder().decode([HeardLine].self, from: d) {
             heard = cached.map { (text: $0.text, words: $0.words) }
@@ -94,37 +95,45 @@ final class LyricsService: @unchecked Sendable {
                 ? (h.plain ?? "").components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                 : synced.map(\.1)
             let times = synced.isEmpty ? nil : synced.map(\.0)
-            var heard = heard
-            // English lines among Japanese (...) ones: heard again in English for those.
-            if !heard.isEmpty, let en = Self.englishLines(lines, times: times), let times {
+            // English among Japanese (...) lyrics: heard again in English; both go to the
+            // aligner, each word in the lyrics takes whichever has it.
+            var english: [(text: String, words: [HeardWord])] = []
+            if !heard.isEmpty, Self.hasEnglish(lines) {
                 let cache = heardCache.map { URL(fileURLWithPath: $0.path + ".en") }
-                var english: [(text: String, words: [HeardWord])]?
                 if let c = cache, let d = try? Data(contentsOf: c),
                    let cached = try? JSONDecoder().decode([HeardLine].self, from: d) {
                     english = cached.map { (text: $0.text, words: $0.words) }
                 } else {
-                    status("歌詞有英文段落：再用英文聽一次…")
-                    english = try? await transcribe(vocals, language: "en", status: status)
-                    if let e = english, let c = cache {
-                        try? JSONEncoder().encode(e.map { HeardLine(text: $0.text, words: $0.words) }).write(to: c)
+                    status("歌詞有英文：再用英文聽一次…")
+                    english = (try? await transcribe(vocals, language: "en", status: status)) ?? []
+                    if let c = cache, !english.isEmpty {
+                        try? JSONEncoder().encode(english.map { HeardLine(text: $0.text, words: $0.words) }).write(to: c)
                     }
                 }
-                if let english, !english.isEmpty {
-                    heard = Self.mergeByLine(main: heard, english: english, times: times, englishLines: en)
-                }
             }
+            let extra = english.flatMap(\.words)
+            // LRCLIB only has a shorter version (radio edit...): the rest from what was heard.
+            let short = Self.isShortVersion(h, lrcTimes: times, songDuration: tags.duration, heard: heard)
+            let shortNote = short ? "網路上只有短版歌詞（\(h.trackName)），後面用聽到的補上" : nil
             if !heard.isEmpty {
-                let r = LyricsAligner.align(lines: lines, lrcTimes: times, heard: heard.flatMap(\.words))
+                let r = LyricsAligner.align(lines: lines, lrcTimes: times, heard: heard.flatMap(\.words), extraHeard: extra)
                 // With LRC line times a weak match falls back to them; plain LRCLIB text
                 // (no times) is still the right text, so keep it unless almost nothing matched.
                 if r.matched >= 0.3 || (times == nil && (r.matched >= 0.1 || picked != nil)) {
-                    return SongLyricsOut(source: "aligned", trackName: h.trackName, artistName: h.artistName, matched: r.matched, lines: r.lines)
+                    let out = short ? LyricsAligner.fillUncovered(r.lines, lines: lines, heard: heard, extraHeard: extra) : r.lines
+                    return SongLyricsOut(source: "aligned", trackName: h.trackName, artistName: h.artistName, matched: r.matched,
+                                         lines: out, note: shortNote)
                 }
                 note = "LRCLIB 的歌詞幾乎對不上唱的（\(Int(r.matched * 100))%）"
             }
             if let times {
+                var out = zip(times, lines).map { LyricLineOut(t: $0.0, text: $0.1) }
+                if short, let last = times.last {
+                    out = LyricsAligner.fillUncovered(out, lines: lines, heard: heard, extraHeard: extra,
+                                                      coveredUntil: Double(last) / 1000 + 5)
+                }
                 return SongLyricsOut(source: "lrclib", trackName: h.trackName, artistName: h.artistName,
-                                     lines: zip(times, lines).map { LyricLineOut(t: $0.0, text: $0.1) })
+                                     lines: out, note: note ?? shortNote)
             }
         }
         guard !heard.isEmpty else { return nil }
@@ -137,40 +146,30 @@ final class LyricsService: @unchecked Sendable {
                         status: @escaping @Sendable (String) -> Void) async throws -> [(text: String, words: [HeardWord])] {
         modelOverride = model
         defer { modelOverride = nil }
+        lastListenSeconds = 0
         return try await transcribe(vocals, language: nil, status: status)
     }
 
-    // MARK: - songs mixing languages
+    // MARK: - songs mixing languages, short versions
 
-    /// Lyrics in one language with English lines among them (a Japanese song with an
-    /// English chorus...): which lines are English, or nil (one language, or no LRC
-    /// times to tell where each line is sung). Forced to the main language the English
-    /// comes out as katakana and matches nothing, so those lines are heard again in English.
-    static func englishLines(_ lines: [String], times: [Int]?) -> [Bool]? {
-        guard let times, times.count == lines.count,
-              let main = language(of: lines.joined(separator: " ")), main != "en" else { return nil }
-        let en = lines.map { language(of: $0) == "en" }
-        guard en.filter({ $0 }).count >= 2, en.filter({ !$0 }).count >= 2 else { return nil }
-        return en
+    /// Lyrics mainly in another language with English in them (whole lines or words
+    /// inside lines: "Like a bird in a cage それって楽しい？"). Forced to Japanese the
+    /// English comes out as katakana and matches nothing, so it is heard again in English.
+    static func hasEnglish(_ lines: [String]) -> Bool {
+        let text = lines.joined(separator: " ")
+        guard let main = language(of: text), main != "en" else { return false }
+        let words = text.split(whereSeparator: { !($0.isASCII && $0.isLetter) }).filter { $0.count >= 2 }
+        return words.count >= 6
     }
 
-    /// Each LRC line takes the words heard in its own language: `main` (the lyrics'
-    /// language) or `english`.
-    static func mergeByLine(main: [(text: String, words: [HeardWord])], english: [(text: String, words: [HeardWord])],
-                            times: [Int], englishLines: [Bool]) -> [(text: String, words: [HeardWord])] {
-        func englishAt(_ t: Double) -> Bool {
-            // The line that started last (a little early counts).
-            guard let i = times.lastIndex(where: { Double($0) / 1000 <= t + 0.3 }) else { return false }
-            return englishLines[i]
-        }
-        func keep(_ segs: [(text: String, words: [HeardWord])], _ en: Bool) -> [(text: String, words: [HeardWord])] {
-            segs.compactMap { seg in
-                let w = seg.words.filter { englishAt($0.start) == en }
-                if w.isEmpty { return nil }
-                return (w.count == seg.words.count ? seg.text : w.map(\.text).joined(separator: " "), w)
-            }
-        }
-        return (keep(main, false) + keep(english, true)).sorted { ($0.words.first?.start ?? 0) < ($1.words.first?.start ?? 0) }
+    /// LRCLIB has a shorter version than this recording (a radio edit, TV size): its
+    /// length (or its last line) well before the end of what was sung.
+    static func isShortVersion(_ h: LrcHit, lrcTimes: [Int]?, songDuration: Double,
+                               heard: [(text: String, words: [HeardWord])]) -> Bool {
+        let lastSung = heard.last?.words.last?.end ?? 0
+        if h.duration > 0 { return songDuration - h.duration > 25 && lastSung > h.duration + 15 }
+        if let last = lrcTimes?.last { return lastSung - Double(last) / 1000 > 40 }
+        return false
     }
 
     // MARK: - Whisper
@@ -201,7 +200,7 @@ final class LyricsService: @unchecked Sendable {
         // Listening time only (not the first download / Core ML compile of a model).
         var t0 = Date()
         defer {
-            lastListenSeconds = Date().timeIntervalSince(t0)
+            lastListenSeconds += Date().timeIntervalSince(t0)  // both passes of a mixed-language song
             lastModel = "\(model.label)，聽 \(Int(lastListenSeconds)) 秒"
         }
         guard let name = model.whisperKitName else {

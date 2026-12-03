@@ -355,30 +355,38 @@ public enum LyricsAligner {
     /// Aligns lyric lines to the words heard in the vocals (edit-distance DP over
     /// units) and returns lines with per-unit timing. `lrcTimes` (ms, one per line)
     /// fill in lines nothing was matched for. matched = share of units found.
-    public static func align(lines: [String], lrcTimes: [Int]?, heard: [HeardWord]) -> (lines: [LyricLineOut], matched: Double) {
+    /// `extraHeard`: the same vocals heard again in another language (English, for
+    /// Japanese lyrics with English in them): both go in, and each lyric unit matches
+    /// whichever has it — no need to know which language each line is in.
+    public static func align(lines: [String], lrcTimes: [Int]?, heard: [HeardWord],
+                             extraHeard: [HeardWord] = []) -> (lines: [LyricLineOut], matched: Double) {
         // lyric units, with the line they belong to
         var lu: [(disp: String, key: String, line: Int)] = []
         for (li, l) in lines.enumerated() { for u in units(l) { lu.append((u.0, u.1, li)) } }
         // heard units, each with a time slice of its word
-        var heardUnits: [(key: String, t: Double, d: Double)] = []
-        for w in heard {
-            let us = units(w.text)
-            guard !us.isEmpty else { continue }
-            let step = max(0.01, (w.end - w.start) / Double(us.count))
-            for (k, u) in us.enumerated() { heardUnits.append((u.1, w.start + Double(k) * step, step)) }
+        func heardUnits(_ words: [HeardWord]) -> [(key: String, t: Double, d: Double)] {
+            var heardUnits: [(key: String, t: Double, d: Double)] = []
+            for w in words {
+                let us = units(w.text)
+                guard !us.isEmpty else { continue }
+                let step = max(0.01, (w.end - w.start) / Double(us.count))
+                for (k, u) in us.enumerated() { heardUnits.append((u.1, w.start + Double(k) * step, step)) }
+            }
+            // Whisper sometimes stamps a run of words with (nearly) the same time: tokens
+            // squeezed at the end of a segment. They carry no real timing; matching them
+            // piles whole lines onto one instant. Leave them out.
+            var keep = [Bool](repeating: true, count: heardUnits.count)
+            var a = 0
+            while a < heardUnits.count {
+                var e = a
+                while e + 1 < heardUnits.count && heardUnits[e + 1].t - heardUnits[e].t < 0.04 { e += 1 }
+                if e - a + 1 >= 3 { for x in a...e { keep[x] = false } }
+                a = e + 1
+            }
+            return heardUnits.indices.filter { keep[$0] }.map { heardUnits[$0] }
         }
-        // Whisper sometimes stamps a run of words with (nearly) the same time: tokens
-        // squeezed at the end of a segment. They carry no real timing; matching them
-        // piles whole lines onto one instant. Leave them out.
-        var keep = [Bool](repeating: true, count: heardUnits.count)
-        var a = 0
-        while a < heardUnits.count {
-            var e = a
-            while e + 1 < heardUnits.count && heardUnits[e + 1].t - heardUnits[e].t < 0.04 { e += 1 }
-            if e - a + 1 >= 3 { for x in a...e { keep[x] = false } }
-            a = e + 1
-        }
-        let hu = heardUnits.indices.filter { keep[$0] }.map { heardUnits[$0] }
+        let hu = extraHeard.isEmpty ? heardUnits(heard)
+            : (heardUnits(heard) + heardUnits(extraHeard)).sorted { $0.t < $1.t }
         let n = lu.count, m = hu.count
 
         // Edit-distance alignment of lyric units to heard units. `allowed` (lyric
@@ -527,6 +535,57 @@ public enum LyricsAligner {
             out.append(LyricLineOut(t: words.first?.t ?? 0, text: text, words: words))
         }
         return (out, n > 0 ? Double(matchedCount) / Double(n) : 0)
+    }
+
+    /// Lyrics of a shorter version (a radio edit, TV size) on the full song: the sung
+    /// parts they don't cover — a second verse, a bridge, the choruses again — filled
+    /// from what was heard: as the lyric lines that match it (a chorus again), else as
+    /// the heard text. `coveredUntil` (s): everything before it counts as covered (lines
+    /// with LRC times only, no words).
+    public static func fillUncovered(_ aligned: [LyricLineOut], lines: [String],
+                                     heard: [(text: String, words: [HeardWord])], extraHeard: [HeardWord] = [],
+                                     coveredUntil: Double? = nil) -> [LyricLineOut] {
+        let spans: [(Double, Double)] = aligned.compactMap { l in
+            guard let f = l.words.first, let e = l.words.last else { return nil }
+            return (Double(f.t) / 1000 - 0.7, Double(e.t + e.d) / 1000 + 0.7)
+        }
+        func covered(_ t: Double) -> Bool {
+            if let c = coveredUntil, t < c { return true }
+            return spans.contains { t >= $0.0 && t <= $0.1 }
+        }
+        let usable = lines.filter { units($0).count >= 2 }
+        func joined(_ w: [HeardWord]) -> String {
+            let cjk = w.contains { $0.text.contains(where: isCJK) }
+            return w.map(\.text).joined(separator: cjk ? "" : " ")
+        }
+        var extra: [LyricLineOut] = []
+        for seg in heard {
+            let words = seg.words.filter { !covered($0.start) }
+            // Mostly outside the lyrics' lines (not a word or two at a line's edge).
+            guard words.count * 10 >= seg.words.count * 7, let a = words.first, let b = words.last else { continue }
+            let other = extraHeard.filter { $0.start >= a.start - 0.3 && $0.start <= b.end + 0.3 && !covered($0.start) }
+            let segUnits = words.reduce(0) { $0 + units($1.text).count }
+            guard segUnits >= 2 else { continue }
+            // The run of up to 4 lyric lines sung here, if any: most units found, few left over.
+            var best: (lines: [LyricLineOut], score: Double)?
+            for i in usable.indices {
+                for len in 1...min(4, usable.count - i) {
+                    let window = Array(usable[i..<(i + len)])
+                    let n = window.reduce(0) { $0 + units($1).count }
+                    let r = align(lines: window, lrcTimes: nil, heard: words, extraHeard: other)
+                    let found = r.matched * Double(n)
+                    guard r.matched >= 0.6, found >= 0.5 * Double(segUnits) else { continue }
+                    let score = found - 0.5 * (Double(n) - found)
+                    if best == nil || score > best!.score { best = (r.lines, score) }
+                }
+            }
+            if let b = best {
+                extra += b.lines
+            } else {
+                extra += linesFromWhisper([(text: words.count == seg.words.count ? seg.text : joined(words), words: words)])
+            }
+        }
+        return (aligned + extra).sorted { $0.t < $1.t }
     }
 
     /// Lines straight from what Whisper heard (no lyrics found anywhere).

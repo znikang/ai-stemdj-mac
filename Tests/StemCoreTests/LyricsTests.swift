@@ -93,4 +93,42 @@ final class LyricsTests: XCTestCase {
         // The offset the lines agree on (4 / 4.5 / 3 s -> 4 s) moves every LRC time.
         XCTAssertEqual(r.lines.map(\.t), [14000, 24000, 34000])
     }
+
+    /// English and Japanese inside the same lines: the Japanese pass hears the English
+    /// as katakana, the English pass gets it; each lyric unit takes whichever has it.
+    func testMixedLanguageLinesUseBothPasses() {
+        let lines = ["Like a bird in a cage それって楽しい？", "Where's the way out? これじゃない"]
+        func chars(_ s: String, _ t: Double) -> [HeardWord] {
+            s.enumerated().map { HeardWord(text: String($0.element), start: t + Double($0.offset) * 0.3, end: t + 0.25 + Double($0.offset) * 0.3) }
+        }
+        func words(_ s: String, _ t: Double) -> [HeardWord] {
+            s.split(separator: " ").enumerated().map { HeardWord(text: String($0.element), start: t + Double($0.offset) * 0.35, end: t + 0.3 + Double($0.offset) * 0.35) }
+        }
+        let ja = chars("ライカバードインナケージ", 20.0) + chars("それって楽しい", 22.3) + chars("ウェアズザウェイアウト", 26.5) + chars("これじゃない", 28.6)
+        let en = words("like a bird in a cage", 20.0) + words("so let's", 22.4) + words("where's the way out", 26.5) + words("call ja nai", 28.6)
+        let jaOnly = LyricsAligner.align(lines: lines, lrcTimes: [19670, 26060], heard: ja)
+        let both = LyricsAligner.align(lines: lines, lrcTimes: [19670, 26060], heard: ja, extraHeard: en)
+        XCTAssertLessThan(jaOnly.matched, 0.6)
+        XCTAssertGreaterThan(both.matched, 0.95)
+        XCTAssertEqual(both.lines[0].words[0].w, "Like")
+        XCTAssertEqual(both.lines[0].words[0].t, 20000, accuracy: 500)
+        XCTAssertEqual(both.lines[1].words[0].t, 26500, accuracy: 500)
+    }
+
+    /// LRCLIB only has the radio edit: the full song's new verse comes from what was
+    /// heard, its chorus again as the lyric lines.
+    func testShortVersionFilledFromWhatWasHeard() {
+        func seg(_ s: String, _ t: Double) -> (text: String, words: [HeardWord]) {
+            (s, s.enumerated().map { HeardWord(text: String($0.element), start: t + Double($0.offset) * 0.4, end: t + 0.35 + Double($0.offset) * 0.4) })
+        }
+        let heard = [seg("あいうえお", 10), seg("かきくけこ", 15), seg("さしすせそ", 40), seg("あいうえお", 60)]
+        let lines = ["あいうえお", "かきくけこ"]
+        let r = LyricsAligner.align(lines: lines, lrcTimes: [10000, 15000], heard: heard.flatMap(\.words))
+        let out = LyricsAligner.fillUncovered(r.lines, lines: lines, heard: heard)
+        XCTAssertEqual(out.map(\.text), ["あいうえお", "かきくけこ", "さしすせそ", "あいうえお"])
+        XCTAssertEqual(out[0].t, 10000, accuracy: 100)
+        XCTAssertEqual(out[2].t, 40000, accuracy: 100)
+        XCTAssertEqual(out[3].t, 60000, accuracy: 100)
+        XCTAssertEqual(out[3].words.count, 5)
+    }
 }
