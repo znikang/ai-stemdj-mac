@@ -131,4 +131,37 @@ final class LyricsTests: XCTestCase {
         XCTAssertEqual(out[3].t, 60000, accuracy: 100)
         XCTAssertEqual(out[3].words.count, 5)
     }
+
+    /// A real song: the radio edit's LRC on the full version, a voice SenseVoice hears
+    /// little of, English in Japanese lines. Was 2 % matched (the extra singing dragged
+    /// the chorus 70-110 s away), so it fell back to the bare LRC times.
+    func testRadioEditLrcOnTheFullVersion() throws {
+        struct Seg: Decodable { var text: String; var words: [HeardWord] }
+        let lrc = try JSONDecoder().decode([[LrcCell]].self, from: Data(SoutennenshokuFixture.lrc.utf8))
+        let lines = lrc.map { $0[1].s }, times = lrc.map { $0[0].i }
+        let ja = try JSONDecoder().decode([Seg].self, from: Data(SoutennenshokuFixture.heardJa.utf8))
+        let en = try JSONDecoder().decode([Seg].self, from: Data(SoutennenshokuFixture.heardEn.utf8))
+        let r = LyricsAligner.align(lines: lines, lrcTimes: times, heard: ja.flatMap(\.words), extraHeard: en.flatMap(\.words))
+        XCTAssertGreaterThan(r.matched, 0.2)
+        // This recording runs ~1.5-3 s behind the radio edit's LRC; the chorus stays at
+        // the first chorus (not the second one, 140 s later).
+        let i = lines.firstIndex { $0.hasPrefix("But you say") }!
+        XCTAssertEqual(Double(r.lines[i].t), 31_000, accuracy: 1_000)
+        let c = lines.firstIndex { $0.hasPrefix("Just another season") }!
+        XCTAssertEqual(Double(r.lines[c].t), 62_500, accuracy: 2_000)
+        XCTAssertLessThan(r.lines[19].t, 110_000)
+        // The rest of the full version is filled from what was heard.
+        let out = LyricsAligner.fillUncovered(r.lines, lines: lines, heard: ja.map { ($0.text, $0.words) },
+                                              extraHeard: en.flatMap(\.words))
+        XCTAssertGreaterThanOrEqual(out.filter { $0.t > 110_000 }.count, 5)
+    }
+}
+
+/// An LRC fixture cell: a time (ms) or a line.
+private struct LrcCell: Decodable {
+    var i = 0, s = ""
+    init(from d: Decoder) throws {
+        let c = try d.singleValueContainer()
+        if let v = try? c.decode(Int.self) { i = v } else { s = try c.decode(String.self) }
+    }
 }

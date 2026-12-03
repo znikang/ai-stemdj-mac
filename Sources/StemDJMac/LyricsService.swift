@@ -119,7 +119,10 @@ final class LyricsService: @unchecked Sendable {
                 let r = LyricsAligner.align(lines: lines, lrcTimes: times, heard: heard.flatMap(\.words), extraHeard: extra)
                 // With LRC line times a weak match falls back to them; plain LRCLIB text
                 // (no times) is still the right text, so keep it unless almost nothing matched.
-                if r.matched >= 0.3 || (times == nil && (r.matched >= 0.1 || picked != nil)) {
+                // With LRC times a line starts at its LRC time plus the offset the heard lines
+                // agree on, so a sparse match (a voice the recognizer hears little of) still
+                // beats the bare LRC times — which are off for a different recording.
+                if r.matched >= (times != nil ? 0.15 : 0.3) || (times == nil && (r.matched >= 0.1 || picked != nil)) {
                     let out = short ? LyricsAligner.fillUncovered(r.lines, lines: lines, heard: heard, extraHeard: extra) : r.lines
                     return SongLyricsOut(source: "aligned", trackName: h.trackName, artistName: h.artistName, matched: r.matched,
                                          lines: out, note: shortNote)

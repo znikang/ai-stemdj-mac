@@ -404,7 +404,11 @@ public enum LyricsAligner {
             for j in 1...m { cost[j] = Int32(j); dir[j] = 2 }
             for i in 1...n {
                 for j in 1...m {
-                    let d = cost[(i - 1) * W + j - 1] + (same(i - 1, j - 1) ? 0 : 1)
+                    // A mismatch costs as much as skipping both (no "substitution"): the cost
+                    // then only counts matches, so a long stretch of other singing (the full
+                    // version of a radio edit, a second recognizer's words) can't drag lyric
+                    // units away from where they were really sung.
+                    let d = cost[(i - 1) * W + j - 1] + (same(i - 1, j - 1) ? 0 : 2)
                     let u = cost[(i - 1) * W + j] + 1
                     let l = cost[i * W + j - 1] + 1
                     // Ties go to skipping the lyric unit: a heard unit then matches the
@@ -440,14 +444,25 @@ public enum LyricsAligner {
         var lineOff = [Double](repeating: 0, count: lines.count)
         if let lt = lrcTimes, lt.count >= lines.count {
             let unitLine: [Int] = lu.map { $0.line }
-            let first: [Double] = alignLocalOffsets(alignLineOffsets(lines.count, lt, unitLine, r.times))
-            r = match { k, t in
-                let li = lu[k].line
-                let off = first[li]
-                let start = Double(lt[li]) / 1000 + off
-                let end = (li + 1 < lt.count ? Double(lt[li + 1]) / 1000 : Double(lt[li]) / 1000 + 20) + off
-                return t >= start - 4 && t <= end + 4
+            func slots(_ off: [Double], pad: Double) -> (Int, Double) -> Bool {
+                return { k, t in
+                    let li = lu[k].line
+                    let start = Double(lt[li]) / 1000 + off[li]
+                    let end = (li + 1 < lt.count ? Double(lt[li + 1]) / 1000 : Double(lt[li]) / 1000 + 20) + off[li]
+                    return t >= start - pad && t <= end + pad
+                }
             }
+            func refine(_ m: (times: [Double?], durs: [Double?], count: Int)) -> (times: [Double?], durs: [Double?], count: Int) {
+                let first: [Double] = alignLocalOffsets(alignLineOffsets(lines.count, lt, unitLine, m.times))
+                return match(slots(first, pad: 4))
+            }
+            // Two first guesses: anywhere (a live version whose solo shifts all after it a
+            // lot) and within 20 s of the LRC's own times (a recording that sings a part
+            // twice — the full version of a radio edit — else lets lines jump to the later
+            // repeat). The one near the LRC unless the other finds clearly more.
+            let free = refine(r)
+            let near = refine(match(slots([Double](repeating: 0, count: lines.count), pad: 20)))
+            r = free.count * 10 > near.count * 13 ? free : near
             // Final: heard lines their own; an unheard one a neighbour's (on its side of the solo).
             lineOff = alignFillOffsets(alignLineOffsets(lines.count, lt, unitLine, r.times), lt)
         }
