@@ -44,6 +44,8 @@ struct Song: Identifiable, Codable, Equatable {
     /// The guitar stem split by panning (GuitarSplit): 2 = guitar1.wav / guitar2.wav,
     /// 1 = one guitar or both in the middle (not split), nil = not looked at yet.
     var guitars: Int?
+    /// Share of the guitar clearly on its quieter side (what decides the split), 0…0.5.
+    var guitarSide: Double?
 }
 
 /// A track of the Mac's player and export: the 6 stems, with the guitar as two
@@ -141,14 +143,35 @@ final class Library: ObservableObject {
     }
 
     /// Splits a guitar stem into the song's folder (guitar1/2.wav + their waveforms).
-    /// Returns 2 if split, 1 if not. Blocking.
-    nonisolated static func splitGuitar(_ guitar: StereoAudio, into folder: URL) throws -> Int {
-        guard let r = GuitarSplit.split(guitar) else { return 1 }
+    /// Returns 2 if split, 1 if not, and the share on the quieter side. Blocking.
+    nonisolated static func splitGuitar(_ guitar: StereoAudio, into folder: URL, force: Bool = false) throws -> (Int, Double) {
+        let (r, side) = GuitarSplit.split(guitar, force: force)
+        guard let r else { return (1, Double(side)) }
         try AudioIO.writeWav(r.left, to: folder.appendingPathComponent("guitar1.wav"))
         try AudioIO.writeWav(r.right, to: folder.appendingPathComponent("guitar2.wav"))
         try JSONEncoder().encode([AudioIO.peaks(r.left), AudioIO.peaks(r.right)])
             .write(to: folder.appendingPathComponent("peaks_guitars.json"))
-        return 2
+        return (2, Double(side))
+    }
+
+    /// Songs whose guitar is being split now (the detail view says so).
+    @Published var splittingGuitar: Set<String> = []
+
+    /// Splits this song's guitar now (the one on screen goes before the background
+    /// backfill); `force`: even if it does not look like two guitars apart.
+    func splitGuitarNow(_ s: Song, force: Bool = false) {
+        let id = s.id
+        guard !splittingGuitar.contains(id), s.status == .done else { return }
+        splittingGuitar.insert(id)
+        let guitar = stemFiles(s)[Self.guitarIndex], folder = dir(s)
+        Task { [weak self] in
+            let (n, side): (Int, Double) = await Task.detached(priority: .userInitiated) {
+                guard let audio = try? AudioIO.decode(guitar) else { return (1, 0) }
+                return (try? Library.splitGuitar(audio, into: folder, force: force)) ?? (1, 0)
+            }.value
+            self?.splittingGuitar.remove(id)
+            self?.update(id) { $0.guitars = n; $0.guitarSide = side }
+        }
     }
 
     /// Opens the song's own folder in Finder with its stems selected (the folder if none yet).
@@ -417,7 +440,7 @@ final class Library: ObservableObject {
                     try? FileManager.default.removeItem(at: out.appendingPathComponent(old))
                 }
                 let guitars = stems.count > Library.guitarIndex
-                    ? ((try? Library.splitGuitar(stems[Library.guitarIndex], into: out)) ?? 1) : 1
+                    ? ((try? Library.splitGuitar(stems[Library.guitarIndex], into: out)) ?? (1, 0)) : (1, 0)
                 return (Double(audio.count) / AudioIO.sampleRate, peaks, beats?.bpm, guitars)
             }.value
             _ = peaks
@@ -428,7 +451,8 @@ final class Library: ObservableObject {
                 $0.separationSeconds = secs
                 $0.lyrics = nil
                 $0.bpm = bpm
-                $0.guitars = guitars
+                $0.guitars = guitars.0
+                $0.guitarSide = guitars.1
                 if self.chordsEnabled { $0.chords = "want" }
             }
             runLyricsQueue()
@@ -453,11 +477,16 @@ final class Library: ObservableObject {
         guard !todo.isEmpty else { return }
         Task { [weak self] in
             for (id, guitar, folder) in todo {
-                let n: Int = await Task.detached(priority: .background) {
-                    guard let audio = try? AudioIO.decode(guitar) else { return 1 }
-                    return (try? Library.splitGuitar(audio, into: folder)) ?? 1
+                // Done meanwhile (opened on screen)?
+                guard let self, self.songs.first(where: { $0.id == id })?.guitars == nil,
+                      !self.splittingGuitar.contains(id) else { continue }
+                self.splittingGuitar.insert(id)
+                let (n, side): (Int, Double) = await Task.detached(priority: .background) {
+                    guard let audio = try? AudioIO.decode(guitar) else { return (1, 0) }
+                    return (try? Library.splitGuitar(audio, into: folder)) ?? (1, 0)
                 }.value
-                self?.update(id) { $0.guitars = n }
+                self.splittingGuitar.remove(id)
+                self.update(id) { $0.guitars = n; $0.guitarSide = side }
             }
         }
     }

@@ -13,7 +13,7 @@ final class GuitarSplitTests: XCTestCase {
         let n = 44100 * 3
         let a = tone(440, n), b = tone(659, n)
         let stem = StereoAudio(left: zip(a, b).map { $0 + 0.15 * $1 }, right: b)
-        let r = try XCTUnwrap(GuitarSplit.split(stem))
+        let r = try XCTUnwrap(GuitarSplit.split(stem).result)
         // guitar 1 ≈ a (left), guitar 2 ≈ b (both channels)
         let err1 = energy(zip(r.left.left, a).map { $0 - $1 }) / energy(a)
         XCTAssertLessThan(err1, 0.05)
@@ -28,6 +28,7 @@ final class GuitarSplitTests: XCTestCase {
     /// One guitar in the middle: not split.
     func testCentredGuitarIsNotSplit() {
         let a = tone(440, 44100 * 2)
-        XCTAssertNil(GuitarSplit.split(StereoAudio(left: a, right: a)))
+        XCTAssertNil(GuitarSplit.split(StereoAudio(left: a, right: a)).result)
+        XCTAssertNotNil(GuitarSplit.split(StereoAudio(left: a, right: a), force: true).result)
     }
 }

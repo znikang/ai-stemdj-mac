@@ -60,10 +60,7 @@ private struct DoneView: View {
                         ForEach(0..<min(tracks.count, max(0, peaks.count - 1)), id: \.self) { i in
                             StemRow(index: i, track: tracks[i], peaks: peaks[i])
                         }
-                        if song.guitars == 1 {
-                            Text("吉他只有一把，或兩把都在中間：沒有拆成吉他1／吉他2")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        guitarNote
                     }
                     ChordPane(song: song)
                     LyricsPane(song: song)
@@ -80,7 +77,27 @@ private struct DoneView: View {
         .onChange(of: song.guitars) { _, _ in open() }  // the guitar split just finished
     }
 
+    /// Where the guitar split stands (it runs in the background).
+    @ViewBuilder private var guitarNote: some View {
+        let side = song.guitarSide.map { "，較少的一邊佔 \(Int($0 * 100))%" } ?? ""
+        if library.splittingGuitar.contains(song.id) || song.guitars == nil {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("吉他拆成左右兩軌中…").font(.caption).foregroundStyle(.secondary)
+            }
+        } else if song.guitars == 1 {
+            HStack {
+                Text("吉他沒有拆：看起來只有一把，或兩把都在中間（左右兩邊要各佔 \(Int(GuitarSplit.minSide * 100))% 以上\(side)）")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("還是拆成兩軌") { library.splitGuitarNow(song, force: true) }.controlSize(.small)
+            }
+        } else if song.guitars == 2 {
+            Text("吉他按左右位置拆成吉他1（左）／吉他2（右）\(side)").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     private func open() {
+        if song.guitars == nil { library.splitGuitarNow(song) }  // this one first
         tracks = library.tracks(song)
         peaks = library.trackPeaks(song)
         player.open(song, files: tracks.map(\.file))

@@ -19,11 +19,12 @@ public enum GuitarSplit {
     /// Share of the energy that must sit clearly on each side to count as two guitars.
     public static let minSide: Float = 0.12
 
-    /// nil: not two guitars apart (too little on one side), or too short.
-    public static func split(_ g: StereoAudio) -> Result? {
+    /// The split, or nil when the stem is not two guitars apart (too little on one
+    /// side; `force` splits anyway), and the share on the quieter side either way.
+    public static func split(_ g: StereoAudio, force: Bool = false) -> (result: Result?, side: Float) {
         let n = g.count
         let stft = STFT(nFFT: 4096, hop: 1024)
-        guard n > stft.nFFT else { return nil }
+        guard n > stft.nFFT else { return (nil, 0) }
         var L = stft.forward(g.left)
         var R = stft.forward(g.right)
         let count = L.re.count
@@ -42,9 +43,9 @@ public enum GuitarSplit {
             // fully one side past |d| = 0.4 (about 9.5 dB between the channels)
             mask[i] = 0.5 + 0.5 * max(-1, min(1, d / 0.4))
         }
-        guard total > 0 else { return nil }
+        guard total > 0 else { return (nil, 0) }
         let side = Float(min(leftE, rightE) / total)
-        guard side >= minSide else { return nil }
+        guard side >= minSide || force else { return (nil, side) }
         // Guitar 1 = mask * stem, guitar 2 = stem - guitar 1 (both channels: the stereo image stays).
         let T = stft.frames(for: n)
         func part(_ X: inout (re: [Float], im: [Float])) -> ([Float], [Float]) {
@@ -64,6 +65,6 @@ public enum GuitarSplit {
         L = ([], [])
         let (r1, r2) = part(&R)
         R = ([], [])
-        return Result(left: StereoAudio(left: l1, right: r1), right: StereoAudio(left: l2, right: r2), side: side)
+        return (Result(left: StereoAudio(left: l1, right: r1), right: StereoAudio(left: l2, right: r2), side: side), side)
     }
 }
