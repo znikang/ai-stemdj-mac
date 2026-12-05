@@ -41,6 +41,20 @@ struct Song: Identifiable, Codable, Equatable {
     /// Sent by the karaoke app (only its instrumental + vocals are wanted soon): separated
     /// with less chunk overlap (~1.5x faster) and its two phone files made first.
     var fast: Bool?
+    /// The guitar stem split by panning (GuitarSplit): 2 = guitar1.wav / guitar2.wav,
+    /// 1 = one guitar or both in the middle (not split), nil = not looked at yet.
+    var guitars: Int?
+}
+
+/// A track of the Mac's player and export: the 6 stems, with the guitar as two
+/// guitars when the song's guitar stem splits (the phones always get the 6 stems).
+struct Track {
+    var file: URL
+    var label: String
+    /// kStemNames index (its colour)
+    var stem: Int
+    /// guitar 2: drawn a little lighter
+    var second = false
 }
 
 /// Songs, the separation queue and where everything lives on disk:
@@ -90,11 +104,52 @@ final class Library: ObservableObject {
         runLyricsQueue()
         runChordsQueue()
         backfillBpm()
+        backfillGuitars()
     }
 
     var songsDir: URL { root.appendingPathComponent("songs", isDirectory: true) }
     func dir(_ s: Song) -> URL { songsDir.appendingPathComponent(s.id, isDirectory: true) }
     func stemFiles(_ s: Song) -> [URL] { kStemNames.map { dir(s).appendingPathComponent("\($0).wav") } }
+    nonisolated static let guitarIndex = kStemNames.firstIndex(of: "guitar") ?? 4
+    func guitarFiles(_ s: Song) -> [URL] { ["guitar1", "guitar2"].map { dir(s).appendingPathComponent("\($0).wav") } }
+
+    /// What the Mac plays and exports: the stems, the guitar as 吉他1 / 吉他2 if split.
+    func tracks(_ s: Song) -> [Track] {
+        let stems = stemFiles(s)
+        let g = guitarFiles(s)
+        let split = s.guitars == 2 && g.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+        var out: [Track] = []
+        for (i, f) in stems.enumerated() {
+            if i == Self.guitarIndex && split {
+                out.append(Track(file: g[0], label: "吉他1", stem: i))
+                out.append(Track(file: g[1], label: "吉他2", stem: i, second: true))
+            } else {
+                out.append(Track(file: f, label: kStemLabels[i], stem: i))
+            }
+        }
+        return out
+    }
+
+    /// Waveforms for tracks(s), then the original mix last.
+    func trackPeaks(_ s: Song) -> [[Float]] {
+        var p = peaks(s)
+        guard p.count > Self.guitarIndex, tracks(s).count > kStemNames.count,
+              let d = try? Data(contentsOf: dir(s).appendingPathComponent("peaks_guitars.json")),
+              let g = try? JSONDecoder().decode([[Float]].self, from: d), g.count == 2 else { return p }
+        p.replaceSubrange(Self.guitarIndex...Self.guitarIndex, with: g)
+        return p
+    }
+
+    /// Splits a guitar stem into the song's folder (guitar1/2.wav + their waveforms).
+    /// Returns 2 if split, 1 if not. Blocking.
+    nonisolated static func splitGuitar(_ guitar: StereoAudio, into folder: URL) throws -> Int {
+        guard let r = GuitarSplit.split(guitar) else { return 1 }
+        try AudioIO.writeWav(r.left, to: folder.appendingPathComponent("guitar1.wav"))
+        try AudioIO.writeWav(r.right, to: folder.appendingPathComponent("guitar2.wav"))
+        try JSONEncoder().encode([AudioIO.peaks(r.left), AudioIO.peaks(r.right)])
+            .write(to: folder.appendingPathComponent("peaks_guitars.json"))
+        return 2
+    }
 
     /// Opens the song's own folder in Finder with its stems selected (the folder if none yet).
     func revealStems(_ s: Song) {
@@ -344,7 +399,7 @@ final class Library: ObservableObject {
             let progress: @Sendable (Double) -> Void = { [weak self] p in
                 Task { @MainActor in self?.update(id) { if $0.status.isBusy { $0.status = .separating(p) } } }
             }
-            let (duration, peaks, bpm) = try await Task.detached(priority: .userInitiated) {
+            let (duration, peaks, bpm, guitars) = try await Task.detached(priority: .userInitiated) {
                 let audio = try AudioIO.decode(src)
                 let stems = try sep.separate(audio, progress: progress, isCancelled: cancelled)
                 try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -357,7 +412,13 @@ final class Library: ObservableObject {
                 // Tempo from the drums (same tracker as the phone's SYNC).
                 let beats = Beats.track(stems[kStemNames.firstIndex(of: "drums") ?? 0])
                 if let beats { try? JSONEncoder().encode(beats).write(to: out.appendingPathComponent("beats.json")) }
-                return (Double(audio.count) / AudioIO.sampleRate, peaks, beats?.bpm)
+                // Two guitars panned apart: 吉他1 / 吉他2 (a few seconds; the Mac only).
+                for old in ["guitar1.wav", "guitar2.wav", "peaks_guitars.json"] {
+                    try? FileManager.default.removeItem(at: out.appendingPathComponent(old))
+                }
+                let guitars = stems.count > Library.guitarIndex
+                    ? ((try? Library.splitGuitar(stems[Library.guitarIndex], into: out)) ?? 1) : 1
+                return (Double(audio.count) / AudioIO.sampleRate, peaks, beats?.bpm, guitars)
             }.value
             _ = peaks
             let secs = Date().timeIntervalSince(t0)
@@ -367,6 +428,7 @@ final class Library: ObservableObject {
                 $0.separationSeconds = secs
                 $0.lyrics = nil
                 $0.bpm = bpm
+                $0.guitars = guitars
                 if self.chordsEnabled { $0.chords = "want" }
             }
             runLyricsQueue()
@@ -383,6 +445,22 @@ final class Library: ObservableObject {
     }
 
     // MARK: - BPM for songs separated before the tracker existed
+
+    /// Songs separated before the guitar split: split their guitar stems, one at a time.
+    private func backfillGuitars() {
+        let todo = songs.filter { $0.status == .done && $0.guitars == nil }
+            .map { ($0.id, stemFiles($0)[Self.guitarIndex], dir($0)) }
+        guard !todo.isEmpty else { return }
+        Task { [weak self] in
+            for (id, guitar, folder) in todo {
+                let n: Int = await Task.detached(priority: .background) {
+                    guard let audio = try? AudioIO.decode(guitar) else { return 1 }
+                    return (try? Library.splitGuitar(audio, into: folder)) ?? 1
+                }.value
+                self?.update(id) { $0.guitars = n }
+            }
+        }
+    }
 
     private func backfillBpm() {
         let todo = songs.filter { $0.status == .done && $0.bpm == nil

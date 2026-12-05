@@ -38,26 +38,26 @@ struct ExportPanel: View {
 
             Text("單軌（點一下就存）").font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                ForEach(0..<6, id: \.self) { i in
-                    Button { run { try Exporter.exportStems(files, which: [i], song: song.title, format: format, to: folder) } } label: {
-                        Text(kStemLabels[i]).frame(maxWidth: .infinity)
+                ForEach(0..<tracks.count, id: \.self) { i in
+                    Button { run { try Exporter.exportStems(files, which: [i], song: song.title, labels: labels, format: format, to: folder) } } label: {
+                        Text(labels[i]).frame(maxWidth: .infinity)
                     }
-                    .tint(kStemColors[i])
+                    .tint(kStemColors[tracks[i].stem].opacity(tracks[i].second ? 0.6 : 1))
                     .buttonStyle(.borderedProminent)
                 }
             }
-            Button { run { try Exporter.exportStems(files, which: Array(0..<6), song: song.title, format: format, to: folder) } } label: {
-                Text("全部 6 軌").frame(maxWidth: .infinity)
+            Button { run { try Exporter.exportStems(files, which: Array(files.indices), song: song.title, labels: labels, format: format, to: folder) } } label: {
+                Text("全部 \(files.count) 軌").frame(maxWidth: .infinity)
             }
-            Button { run { [try Exporter.exportMix(files, which: [0, 1, 2, 4, 5], song: song.title, format: format, to: folder)] } } label: {
+            Button { run { [try Exporter.exportMix(files, which: files.indices.filter { $0 != vocals }, song: song.title, labels: labels, format: format, to: folder)] } } label: {
                 Text("伴奏（去人聲）").frame(maxWidth: .infinity)
             }
-            Button { run { [try Exporter.exportMix(files, which: [3], song: song.title, format: format, to: folder)] } } label: {
+            Button { run { [try Exporter.exportMix(files, which: [vocals], song: song.title, labels: labels, format: format, to: folder)] } } label: {
                 Text("只要人聲").frame(maxWidth: .infinity)
             }
-            let audible = player.audible
-            Button { run { [try Exporter.exportMix(files, which: audible, song: song.title, format: format, to: folder)] } } label: {
-                Text(audible.count == 6 ? "目前混音（6 軌全開）" : "目前聽到的：" + audible.map { kStemLabels[$0] }.joined(separator: "+"))
+            let audible = player.audible.filter { $0 < files.count }
+            Button { run { [try Exporter.exportMix(files, which: audible, song: song.title, labels: labels, format: format, to: folder)] } } label: {
+                Text(audible.count == files.count ? "目前混音（\(files.count) 軌全開）" : "目前聽到的：" + audible.map { labels[$0] }.joined(separator: "+"))
                     .lineLimit(2).frame(maxWidth: .infinity)
             }
             .disabled(audible.isEmpty)
@@ -80,7 +80,10 @@ struct ExportPanel: View {
         .disabled(busy)
     }
 
-    private var files: [URL] { library.stemFiles(song) }
+    private var tracks: [Track] { library.tracks(song) }
+    private var files: [URL] { tracks.map(\.file) }
+    private var labels: [String] { tracks.map(\.label) }
+    private var vocals: Int { tracks.firstIndex { kStemNames[$0.stem] == "vocals" } ?? 3 }
 
     private func run(_ job: @escaping () throws -> [URL]) {
         busy = true

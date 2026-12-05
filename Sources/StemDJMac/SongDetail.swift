@@ -48,6 +48,7 @@ private struct DoneView: View {
     @EnvironmentObject var player: PlayerModel
     let song: Song
     @State private var peaks: [[Float]] = []
+    @State private var tracks: [Track] = []
 
     var body: some View {
         HStack(spacing: 0) {
@@ -56,8 +57,12 @@ private struct DoneView: View {
                     header
                     transport
                     VStack(spacing: 8) {
-                        ForEach(0..<min(6, max(0, peaks.count - 1)), id: \.self) { i in
-                            StemRow(index: i, peaks: peaks[i])
+                        ForEach(0..<min(tracks.count, max(0, peaks.count - 1)), id: \.self) { i in
+                            StemRow(index: i, track: tracks[i], peaks: peaks[i])
+                        }
+                        if song.guitars == 1 {
+                            Text("吉他只有一把，或兩把都在中間：沒有拆成吉他1／吉他2")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     ChordPane(song: song)
@@ -72,11 +77,13 @@ private struct DoneView: View {
         }
         .onAppear(perform: open)
         .onChange(of: song.id) { _, _ in open() }
+        .onChange(of: song.guitars) { _, _ in open() }  // the guitar split just finished
     }
 
     private func open() {
-        peaks = library.peaks(song)
-        player.open(song, files: library.stemFiles(song))
+        tracks = library.tracks(song)
+        peaks = library.trackPeaks(song)
+        player.open(song, files: tracks.map(\.file))
     }
 
     private var header: some View {
@@ -122,14 +129,16 @@ private struct DoneView: View {
 private struct StemRow: View {
     @EnvironmentObject var player: PlayerModel
     let index: Int
+    let track: Track
     let peaks: [Float]
 
     var body: some View {
         let audible = player.audible.contains(index)
+        let color = kStemColors[track.stem].opacity(track.second ? 0.6 : 1)
         HStack(spacing: 10) {
-            Circle().fill(kStemColors[index]).frame(width: 10, height: 10)
-            Text(kStemLabels[index]).frame(width: 40, alignment: .leading)
-            Waveform(peaks: peaks, color: kStemColors[index].opacity(audible ? 0.9 : 0.25),
+            Circle().fill(color).frame(width: 10, height: 10)
+            Text(track.label).frame(width: 40, alignment: .leading)
+            Waveform(peaks: peaks, color: color.opacity(audible ? 0.9 : 0.25),
                      progress: player.duration > 0 ? player.position / player.duration : 0)
                 .frame(height: 40)
             Toggle("M", isOn: Binding(get: { player.muted[index] }, set: { player.muted[index] = $0 }))

@@ -15,6 +15,7 @@ final class PlayerModel: ObservableObject {
     @Published var error: String?
 
     private let player = StemPlayer()
+    private var loaded: [URL] = []
     private var timer: AnyCancellable?
     private var scrubbing = false
 
@@ -27,10 +28,12 @@ final class PlayerModel: ObservableObject {
     }
 
     func open(_ song: Song, files: [URL]) {
-        guard songID != song.id else { return }
+        // Same song: only again if its tracks changed (the guitar split just finished).
+        guard songID != song.id || files != loaded else { return }
         do {
             try player.load(files)
             songID = song.id
+            loaded = files
             duration = player.duration
             position = 0
             muted = Array(repeating: false, count: files.count)

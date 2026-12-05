@@ -25,12 +25,12 @@ public enum ExportFormat: String, CaseIterable, Identifiable {
 public enum Exporter {
     /// Writes `<song> - <label>.<ext>` into `folder` for each chosen stem. Returns written files.
     @discardableResult
-    public static func exportStems(_ stemFiles: [URL], which: [Int], song: String,
+    public static func exportStems(_ stemFiles: [URL], which: [Int], song: String, labels: [String] = kStemLabels,
                                    format: ExportFormat, to folder: URL) throws -> [URL] {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var out: [URL] = []
         for i in which {
-            let dest = folder.appendingPathComponent("\(safe(song)) - \(kStemLabels[i]).\(format.ext)")
+            let dest = folder.appendingPathComponent("\(safe(song)) - \(labels[i]).\(format.ext)")
             try? FileManager.default.removeItem(at: dest)
             if format == .wav {
                 try FileManager.default.copyItem(at: stemFiles[i], to: dest)
@@ -44,7 +44,7 @@ public enum Exporter {
 
     /// Mixes the chosen stems into one file. Name: 混音 (all), 伴奏 (all but vocals), else the labels.
     @discardableResult
-    public static func exportMix(_ stemFiles: [URL], which: [Int], song: String,
+    public static func exportMix(_ stemFiles: [URL], which: [Int], song: String, labels: [String] = kStemLabels,
                                  format: ExportFormat, to folder: URL) throws -> URL {
         precondition(!which.isEmpty)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -52,7 +52,7 @@ public enum Exporter {
         let name: String
         if which.sorted() == all { name = "混音" }
         else if which.sorted() == all.filter({ $0 != 3 }) { name = "伴奏" }
-        else { name = which.sorted().map { kStemLabels[$0] }.joined(separator: "+") }
+        else { name = which.sorted().map { labels[$0] }.joined(separator: "+") }
         var mix: StereoAudio?
         for i in which {
             let a = try AudioIO.read(stemFiles[i])
