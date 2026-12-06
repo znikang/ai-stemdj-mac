@@ -8,6 +8,8 @@ import StemCore
 /// first request for one that isn't there yet (RemoteServer).
 enum PhoneFiles {
     static let vocalsIndex = kStemNames.firstIndex(of: "vocals") ?? 3
+    /// The guitar stem split by panning (Library.splitGuitar), when it was split.
+    static let guitarNames = ["guitar1", "guitar2"]
 
     static func cache(dir: URL, group: String, name: String, aac: Bool) -> URL {
         dir.appendingPathComponent("enc_\(group)_\(name).\(aac ? "m4a" : "mp3")")
@@ -17,6 +19,10 @@ enum PhoneFiles {
     static func sources(group: String, name: String, stems: [URL]) -> [URL]? {
         let pick: [Int]
         switch group {
+        case "stems" where guitarNames.contains(name):
+            guard let folder = stems.first?.deletingLastPathComponent() else { return nil }
+            let f = folder.appendingPathComponent("\(name).wav")
+            return FileManager.default.fileExists(atPath: f.path) ? [f] : nil
         case "stems":
             guard let i = kStemNames.firstIndex(of: name) else { return nil }
             pick = [i]
@@ -61,7 +67,7 @@ enum PhoneFiles {
     /// (the karaoke app's two first when it sent the song).
     static func prepare(stems: [URL], dir: URL, karaokeFirst: Bool = false) {
         let karaoke: [(String, String)] = [("karaoke", "instrumental"), ("karaoke", "vocals")]
-        let all: [(String, String)] = kStemNames.map { ("stems", $0) }
+        let all: [(String, String)] = (kStemNames + guitarNames).map { ("stems", $0) }  // no guitar1/2: skipped
         let jobs = karaokeFirst ? karaoke + all : all + karaoke
         for (group, name) in jobs {
             guard let src = sources(group: group, name: name, stems: stems) else { continue }

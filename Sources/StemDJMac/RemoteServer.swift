@@ -10,7 +10,7 @@ import StemCore
 ///   POST /pair  {"code","device"}      -> {"token","name"}     (code shown in the app)
 ///   POST /jobs?name=<file name>[&karaoke=1]  body = audio file  -> {"id"}   (karaoke: fast mode)
 ///   GET  /jobs/<id>/stems/<stem>.m4a · /jobs/<id>/karaoke/{instrumental,vocals}.m4a   (AAC; .mp3 too; see mp3Work)
-///   GET  /jobs/<id>                    -> {"status","progress","error","stems"}
+///   GET  /jobs/<id>                    -> {"status","progress","error","stems"[,"guitars": ["guitar1","guitar2"]]}
 ///   GET  /jobs/<id>/stems/<stem>       -> 16-bit stereo WAV
 ///   GET  /jobs/<id>/lyrics             -> lyrics JSON (202 while Whisper runs, 404 none)
 ///   GET  /jobs/<id>/chords             -> chords JSON {"key","chords":[{t,d,root,quality,name}]}
@@ -132,6 +132,7 @@ final class RemoteServer: ObservableObject {
                 case .queued: o["status"] = "queued"; o["progress"] = 0
                 case .separating(let p): o["status"] = "separating"; o["progress"] = p
                 case .done: o["status"] = "done"; o["progress"] = 1; o["stems"] = kStemNames
+                    if s.guitars == 2 { o["guitars"] = PhoneFiles.guitarNames }
                 case .failed(let m): o["status"] = "failed"; o["error"] = m
                 }
                 if let b = s.bpm { o["bpm"] = b }
@@ -179,6 +180,8 @@ final class RemoteServer: ObservableObject {
                 case .queued: o["status"] = "queued"; o["progress"] = 0
                 case .separating(let p): o["status"] = "separating"; o["progress"] = p
                 case .done: o["status"] = "done"; o["progress"] = 1; o["stems"] = kStemNames
+                    // The guitar split in two by panning (extra files; the six stems stay as they are).
+                    if song.guitars == 2 { o["guitars"] = PhoneFiles.guitarNames }
                     o["seconds"] = song.separationSeconds
                     // lyrics: "pending" while Whisper runs; the phone polls /lyrics until ready
                     o["lyrics"] = song.lyrics == nil || song.lyrics == "pending" ? "pending"
@@ -189,9 +192,10 @@ final class RemoteServer: ObservableObject {
                 }
                 return .json(200, o)
             }
-            if parts.count == 4, parts[2] == "stems", let i = kStemNames.firstIndex(of: parts[3]) {
+            if parts.count == 4, parts[2] == "stems",
+               let url = kStemNames.firstIndex(of: parts[3]).map({ library.stemFiles(song)[$0] })
+                   ?? (PhoneFiles.guitarNames.contains(parts[3]) ? library.dir(song).appendingPathComponent("\(parts[3]).wav") : nil) {
                 guard song.status == .done else { return .json(409, ["error": "還沒分完"]) }
-                let url = library.stemFiles(song)[i]
                 guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
                     return .json(404, ["error": "找不到分軌檔"])
                 }
