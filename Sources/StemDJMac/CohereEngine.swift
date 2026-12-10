@@ -88,7 +88,7 @@ enum CohereEngine {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
         let wav = work.appendingPathComponent("in.wav")
-        let out = work.appendingPathComponent("out.json")
+        let outFile = work.appendingPathComponent("out.json")
         try writeWav(audio, to: wav)
         let langs: Set<String> = ["en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar"]
         let lang = language.flatMap { langs.contains($0) ? $0 : nil } ?? "auto"
@@ -97,14 +97,14 @@ enum CohereEngine {
         env["HF_HOME"] = dir.appendingPathComponent("hf").path
         env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
         env["TOKENIZERS_PARALLELISM"] = "false"
-        try await run(python, [script.path, wav.path, out.path, modelId, lang], env: env) { line in
+        try await run(python, [script.path, wav.path, outFile.path, modelId, lang], env: env) { line in
             if line.hasPrefix("P "), let p = Double(line.dropFirst(2)) {
                 status("聽寫人聲軌（\(label)）\(Int(p * 100))%")
             } else if line.hasPrefix("S align failed") {
                 status("聽寫人聲軌（\(label)）：這段沒有字的時間，平均分配")
             }
         }
-        guard let d = try? Data(contentsOf: out),
+        guard let d = try? Data(contentsOf: outFile),
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let lines = o["lines"] as? [[String: Any]] else { throw Failure.step("\(label) 沒有輸出結果") }
         let seconds = (o["seconds"] as? NSNumber)?.doubleValue ?? 0
