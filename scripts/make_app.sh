@@ -14,6 +14,8 @@ cp "$META" "$APP/Contents/Resources/StemModel.json"
 cp Sources/CLame/COPYING "$APP/Contents/Resources/LAME-COPYING.txt"
 cp -R Resources/ChordModel.mlpackage "$APP/Contents/Resources/ChordModel.mlpackage"
 cp Resources/BTC-LICENSE.txt "$APP/Contents/Resources/BTC-LICENSE.txt"
+# Cohere Transcribe 2 / Nano (歌詞辨識, 測試中) run through this script in their own Python env.
+cp Resources/cohere_transcribe.py "$APP/Contents/Resources/cohere_transcribe.py"
 # App icon: built with Apple's own tools from Resources/AppIcon.png (the
 # committed .icns is the fallback if iconutil isn't there).
 ICONSET=$(mktemp -d)/AppIcon.iconset

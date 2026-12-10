@@ -12,7 +12,7 @@ struct CompareSheet: View {
     let song: Song
     @Binding var lyrics: SongLyricsOut?
 
-    @State private var chosen: Set<LyricsModel> = Set(LyricsModel.allCases)
+    @State private var chosen: Set<LyricsModel> = Set(LyricsModel.allCases)   // Cohere ones too (測試中)
     @State private var results: [LyricsModel: Library.CompareResult] = [:]
     @State private var evals: [LyricsModel: Eval] = [:]
     @State private var marks: [Library.TruthMark] = []

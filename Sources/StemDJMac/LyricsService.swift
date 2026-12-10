@@ -206,6 +206,11 @@ final class LyricsService: @unchecked Sendable {
             lastListenSeconds += Date().timeIntervalSince(t0)  // both passes of a mixed-language song
             lastModel = "\(model.label)，聽 \(Int(lastListenSeconds)) 秒"
         }
+        if let id = model.cohereModelId {
+            let r = try await CohereEngine.transcribe(audio, modelId: id, label: model.label, language: language, status: status)
+            t0 = Date(timeIntervalSinceNow: -r.seconds)   // listening only, not loading the model
+            return r.lines
+        }
         guard let name = model.whisperKitName else {
             // SenseVoice
             if !SenseVoiceEngine.ready { try await SenseVoiceEngine.download(status: status) }

@@ -1,0 +1,67 @@
+name: Cohere Transcribe smoke test
+
+# Runs Resources/cohere_transcribe.py (the script StemDJ uses for Cohere Transcribe 2 /
+# 2 Nano in 模型比較) on spoken test audio made with macOS `say`, on CPU.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["Resources/cohere_transcribe.py", ".github/workflows/cohere-smoke.yml"]
+
+jobs:
+  smoke:
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: CohereLabs/cohere-transcribe-2.0-nano
+            dtype: float32
+          - model: CohereLabs/cohere-transcribe-2.0
+            dtype: bfloat16
+    steps:
+      - uses: actions/checkout@v5
+      - name: Python env (same as the app makes)
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv venv --python 3.12 venv
+          uv pip install --python venv/bin/python \
+            "transformers[torch,audio] @ https://github.com/huggingface/transformers/archive/refs/heads/main.zip" soundfile numpy
+      - name: Test audio (macOS say, two sentences with a pause between)
+        run: |
+          say -v Samantha -o a.aiff "The quick brown fox jumps over the lazy dog."
+          say -v Samantha -o b.aiff "I don't wanna say goodbye tonight."
+          afconvert -f WAVE -d LEI16@16000 -c 1 a.aiff a.wav
+          afconvert -f WAVE -d LEI16@16000 -c 1 b.aiff b.wav
+          venv/bin/python - <<'PY'
+          import numpy as np, soundfile as sf
+          a, _ = sf.read("a.wav", dtype="float32"); b, _ = sf.read("b.wav", dtype="float32")
+          sf.write("en.wav", np.concatenate([np.zeros(8000, "float32"), a, np.zeros(48000, "float32"), b]), 16000)
+          PY
+          if say -v Kyoko -o j.aiff "今日はいい天気ですね。また明日会いましょう。" 2>/dev/null; then
+            afconvert -f WAVE -d LEI16@16000 -c 1 j.aiff ja.wav
+          fi
+          ls -la *.wav
+      - name: Transcribe (auto language)
+        env:
+          PYTORCH_ENABLE_MPS_FALLBACK: "1"
+        run: |
+          venv/bin/python Resources/cohere_transcribe.py en.wav en.json "${{ matrix.model }}" auto cpu ${{ matrix.dtype }}
+          cat en.json; echo
+          venv/bin/python - <<'PY'
+          import json
+          o = json.load(open("en.json"))
+          text = " ".join(l["text"] for l in o["lines"]).lower()
+          words = [w for l in o["lines"] for w in l["words"]]
+          print("lines:", len(o["lines"]), "words:", len(words), "seconds:", round(o["seconds"], 1))
+          assert "fox" in text and "goodbye" in text, text
+          assert len(o["lines"]) >= 2, "the 3 s pause should split two lines"
+          assert all(w["end"] >= w["start"] for w in words)
+          assert words[0]["start"] > 0.2, "first word starts after the 0.5 s of silence"
+          PY
+          if [ -f ja.wav ]; then
+            venv/bin/python Resources/cohere_transcribe.py ja.wav ja.json "${{ matrix.model }}" auto cpu ${{ matrix.dtype }}
+            cat ja.json; echo
+          fi
