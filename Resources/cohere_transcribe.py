@@ -154,7 +154,9 @@ def fill_in(main_words, extra_words):
     for w in extra_words:
         if is_cjk(w["text"][:1]):
             continue
-        clear_of_main = all(w["end"] <= m["start"] + 0.15 or w["start"] >= m["end"] - 0.15 for m in main_words)
+        # only where main heard nothing at all nearby (not in the little gaps between its
+        # characters, or the two passes' words get shuffled together)
+        clear_of_main = all(w["end"] <= m["start"] - 0.8 or w["start"] >= m["end"] + 0.8 for m in main_words)
         # main already heard English around here: it's the same line, don't double it
         near_english = any(m["start"] - 1.0 < w["start"] < m["end"] + 1.0 for m in latin)
         if clear_of_main and not near_english:
