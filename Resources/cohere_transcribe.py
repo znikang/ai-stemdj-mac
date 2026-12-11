@@ -96,6 +96,52 @@ def chunks(pcm, max_sec=30.0):
     return out
 
 
+def group_lines(text, pieces):
+    """Pieces (text, start, end) from the aligner -> lines of words.
+
+    In CJK mode the aligner cuts English words into bits ("c", "age") and drops the spaces,
+    so each piece is found in the model's own transcript: bits with nothing between them
+    are joined back into one word, and a line's text is the transcript between its first
+    and last piece (keeps spaces and punctuation). Lines split at gaps over a second."""
+    spans, cur = [], 0
+    for t, a, b in pieces:
+        k = text.find(t, cur)
+        if k < 0:
+            k = text.find(t)
+        if k < 0:
+            spans.append((t, a, b, None, None))
+            continue
+        spans.append((t, a, b, k, k + len(t)))
+        cur = k + len(t)
+    words = []
+    for t, a, b, k0, k1 in spans:
+        latin = t[:1].isascii() and (t[:1].isalnum() or t[:1] in "'-")
+        if (words and k0 is not None and words[-1]["k1"] == k0 and latin
+                and words[-1]["text"][-1:].isascii() and words[-1]["text"][-1:].isalnum()):
+            w = words[-1]
+            w["text"] += t; w["end"] = b; w["k1"] = k1
+        else:
+            words.append({"text": t, "start": a, "end": b, "k0": k0, "k1": k1})
+    lines, cur_line = [], []
+
+    def flush():
+        if not cur_line:
+            return
+        ks = [w["k0"] for w in cur_line if w["k0"] is not None]
+        ke = [w["k1"] for w in cur_line if w["k1"] is not None]
+        line_text = text[min(ks):max(ke)].strip() if ks and ke else " ".join(w["text"] for w in cur_line)
+        lines.append({"text": line_text,
+                      "words": [{"text": w["text"], "start": w["start"], "end": w["end"]} for w in cur_line]})
+
+    for w in words:
+        if cur_line and w["start"] - cur_line[-1]["end"] > 1.0:
+            flush()
+            cur_line = []
+        cur_line.append(w)
+    flush()
+    return lines
+
+
 def main():
     wav, out_path, model_id = sys.argv[1], sys.argv[2], sys.argv[3]
     lang = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] in LANGS else None
@@ -120,20 +166,49 @@ def main():
 
     t0 = time.time()
     parts = chunks(pcm)
+
+    def listen(path, language):
+        inputs = processor.apply_transcription_request(path, language=language).to(model.device, dtype=model.dtype)
+        with torch.inference_mode():
+            outputs = model.generate(**inputs, return_alignment_logits=True)
+        text = processor.decode(outputs.sequences, skip_special_tokens=True)[0].strip()
+        return inputs, outputs, text
+
     lines = []
     with tempfile.TemporaryDirectory() as tmp:
+        paths = []
         for i, (s, e) in enumerate(parts):
-            say(f"P {i / max(1, len(parts)):.3f}")
             path = os.path.join(tmp, f"c{i}.wav")
             sf.write(path, pcm[s:e], SR, subtype="FLOAT")
-            inputs = processor.apply_transcription_request(path, language=lang).to(model.device, dtype=model.dtype)
-            with torch.inference_mode():
-                outputs = model.generate(**inputs, return_alignment_logits=True)
-            text = processor.decode(outputs.sequences, skip_special_tokens=True)[0].strip()
+            paths.append(path)
+
+        # Pass 1 (only without a language hint): Cohere picks ONE language per chunk, so in a
+        # Japanese song with English lines most chunks come out as English and the Japanese
+        # is lost. If any chunk comes out in a CJK language, that's the song's language:
+        # listen to every chunk again in it (the CJK modes keep English words as they are).
+        heard = [None] * len(parts)
+        song_lang = lang
+        if song_lang is None:
+            votes = {}
+            for i, path in enumerate(paths):
+                say(f"P {0.5 * i / max(1, len(parts)):.3f}")
+                heard[i] = listen(path, None)
+                g = guess_language(heard[i][2]) if heard[i][2] else None
+                if g in ("ja", "zh", "ko"):
+                    votes[g] = votes.get(g, 0) + 1
+            if votes:
+                song_lang = max(votes, key=votes.get)
+                say(f"S song language {song_lang}; listening again in it")
+                heard = [None] * len(parts)
+        base = 0.5 if lang is None else 0.0
+
+        for i, (s, e) in enumerate(parts):
+            say(f"P {base + (1 - base) * i / max(1, len(parts)):.3f}")
+            inputs, outputs, text = heard[i] or listen(paths[i], song_lang)
             if not text:
                 continue
-            chunk_lang = lang or guess_language(text)
-            words = []
+            chunk_lang = song_lang or guess_language(text)
+            pieces = []
             try:
                 ts = processor.align_word_timestamps(
                     [text], outputs.alignment_logits, inputs["attention_mask"],
@@ -143,27 +218,17 @@ def main():
                     t = str(w["text"]).strip()
                     if t and a is not None:
                         b = a + 0.3 if b is None else b
-                        words.append({"text": t, "start": s / SR + float(a), "end": s / SR + float(b)})
+                        pieces.append((t, s / SR + float(a), s / SR + float(b)))
             except Exception as ex:  # no timing: spread the text over the chunk
                 say(f"S align failed ({type(ex).__name__}: {ex}); spreading the text evenly")
                 toks = list(text.replace(" ", "")) if chunk_lang in ("zh", "ja") else text.split()
                 span = (e - s) / SR
                 for k, t in enumerate(toks):
-                    words.append({"text": t, "start": s / SR + span * k / len(toks),
-                                  "end": s / SR + span * (k + 1) / len(toks)})
-            # lines: stretches of singing, split at gaps over a second
-            joiner = "" if chunk_lang in ("zh", "ja") else " "
-            cur = []
-            for w in words:
-                if cur and w["start"] - cur[-1]["end"] > 1.0:
-                    lines.append({"text": joiner.join(x["text"] for x in cur), "words": cur})
-                    cur = []
-                cur.append(w)
-            if cur:
-                lines.append({"text": joiner.join(x["text"] for x in cur), "words": cur})
+                    pieces.append((t, s / SR + span * k / len(toks), s / SR + span * (k + 1) / len(toks)))
+            lines += group_lines(text, pieces)
     say("P 1")
     with open(out_path, "w", encoding="utf-8") as f:
-        json.dump({"lines": lines, "device": device, "dtype": dtype_name, "seconds": time.time() - t0},
+        json.dump({"lines": lines, "language": song_lang, "device": device, "dtype": dtype_name, "seconds": time.time() - t0},
                   f, ensure_ascii=False)
 
 

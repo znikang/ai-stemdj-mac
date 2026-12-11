@@ -65,3 +65,22 @@ jobs:
             venv/bin/python Resources/cohere_transcribe.py ja.wav ja.json "${{ matrix.model }}" auto cpu ${{ matrix.dtype }}
             cat ja.json; echo
           fi
+          # a Japanese song with English lines: one track that is half Kyoko, half Samantha
+          if [ -f ja.wav ]; then
+            venv/bin/python - <<'PY'
+          import numpy as np, soundfile as sf
+          j, _ = sf.read("ja.wav", dtype="float32"); e, _ = sf.read("b.wav", dtype="float32")
+          sf.write("mix.wav", np.concatenate([j, np.zeros(16000, "float32"), e, np.zeros(16000, "float32"), j]), 16000)
+          PY
+            venv/bin/python Resources/cohere_transcribe.py mix.wav mix.json "${{ matrix.model }}" auto cpu ${{ matrix.dtype }}
+            cat mix.json; echo
+            venv/bin/python - <<'PY'
+          import json
+          o = json.load(open("mix.json"))
+          text = " ".join(l["text"] for l in o["lines"])
+          print("language:", o.get("language"), "|", text)
+          assert o.get("language") == "ja", "should notice the song is Japanese"
+          assert "goodbye" in text.lower(), "English line kept"
+          assert any("\u3040" <= c <= "\u30ff" for c in text), "Japanese kept"
+          PY
+          fi
