@@ -114,9 +114,10 @@ def to_words(text, pieces):
             cur = k1
         latin = t[:1].isascii() and (t[:1].isalnum() or t[:1] in "'-")
         prev = words[-1] if words else None
-        if (prev and k0 is not None and prev["k1"] == k0 and latin
+        gap = text[prev["k1"]:k0] if (prev and k0 is not None and prev["k1"] is not None) else None
+        if (gap in ("", "'", "\u2019") and latin
                 and prev["text"][-1:].isascii() and prev["text"][-1:].isalnum()):
-            prev["text"] += t; prev["end"] = b; prev["k1"] = k1
+            prev["text"] += gap + t; prev["end"] = b; prev["k1"] = k1
         else:
             words.append({"text": t, "start": a, "end": b, "k0": k0, "k1": k1})
     return [{"text": w["text"], "start": w["start"], "end": w["end"]} for w in words]
@@ -149,10 +150,14 @@ def fill_in(main_words, extra_words):
     """Adds the English words of `extra_words` where `main_words` heard nothing (some
     models drop English lines entirely when told the song is Japanese)."""
     out = list(main_words)
+    latin = [m for m in main_words if not is_cjk(m["text"][:1])]
     for w in extra_words:
         if is_cjk(w["text"][:1]):
             continue
-        if all(w["end"] <= m["start"] + 0.15 or w["start"] >= m["end"] - 0.15 for m in main_words):
+        clear_of_main = all(w["end"] <= m["start"] + 0.15 or w["start"] >= m["end"] - 0.15 for m in main_words)
+        # main already heard English around here: it's the same line, don't double it
+        near_english = any(m["start"] - 1.0 < w["start"] < m["end"] + 1.0 for m in latin)
+        if clear_of_main and not near_english:
             out.append(w)
     return out
 
