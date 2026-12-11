@@ -1,13 +1,14 @@
 import Foundation
 import StemCore
 
-/// Cohere Transcribe 2 (2B) / 2 Nano (450M), to try them against SenseVoice and Whisper
+/// Cohere Transcribe 2 (2B), to try it against SenseVoice and Whisper
 /// in 模型比較. There is no Swift / Core ML / sherpa-onnx build of the 2.0 models that
 /// keeps their word timestamps yet, so this runs the official transformers code in a
 /// Python environment of its own (Resources/cohere_transcribe.py):
 ///   ~/Library/Application Support/StemDJ/cohere/  uv, venv (Python 3.12), hf (models)
 /// Set up on first use (uv downloads Python; PyTorch + transformers ≈ 1 GB; the models
-/// come from Hugging Face: 2B ≈ 4 GB, Nano ≈ 1 GB).
+/// comes from Hugging Face, ≈ 4 GB). Nano was tried too and dropped: it heard a
+/// Japanese song as English throughout.
 enum CohereEngine {
     static var dir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

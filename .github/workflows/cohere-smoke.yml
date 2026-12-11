@@ -1,7 +1,7 @@
 name: Cohere Transcribe smoke test
 
 # Runs Resources/cohere_transcribe.py (the script StemDJ uses for Cohere Transcribe 2 /
-# 2 Nano in 模型比較) on spoken test audio made with macOS `say`, on CPU.
+# in 模型比較) on spoken test audio made with macOS `say`, on CPU.
 on:
   workflow_dispatch:
   push:
@@ -16,8 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - model: CohereLabs/cohere-transcribe-2.0-nano
-            dtype: float32
           - model: CohereLabs/cohere-transcribe-2.0
             dtype: bfloat16
     steps:

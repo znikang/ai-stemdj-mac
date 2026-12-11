@@ -7,7 +7,7 @@ import StemCore
 /// dropped: worse and/or much slower in every 模型比較 run). SenseVoice (sherpa-onnx) does one
 /// pass per chunk instead of token by token, much faster; zh / en / ja / ko / yue only).
 enum LyricsModel: String, CaseIterable, Identifiable {
-    case senseVoice, whisperTurbo, cohere2, cohereNano
+    case senseVoice, whisperTurbo, cohere2   // Cohere Nano tried and dropped: hears Japanese songs as English
     var id: String { rawValue }
 
     var label: String {
@@ -15,7 +15,6 @@ enum LyricsModel: String, CaseIterable, Identifiable {
         case .whisperTurbo: return "Whisper large-v3-turbo"
         case .senseVoice: return "SenseVoice small"
         case .cohere2: return "Cohere Transcribe 2"
-        case .cohereNano: return "Cohere Transcribe 2 Nano"
         }
     }
 
@@ -24,7 +23,6 @@ enum LyricsModel: String, CaseIterable, Identifiable {
         case .whisperTurbo: return "什麼語言都聽得懂；中英日韓粵以外的歌用這個（約 630 MB）"
         case .senseVoice: return "中英日韓粵，非常快；其他語言聽不懂（約 240 MB）"
         case .cohere2: return "測試中：2B，14 種語言（中日韓英等，沒有粵語）；第一次要裝 Python 環境（約 1 GB）和模型（約 4 GB）"
-        case .cohereNano: return "測試中：450M，14 種語言，比 2B 快很多；第一次要裝 Python 環境（約 1 GB）和模型（約 1 GB）"
         }
     }
 
@@ -32,7 +30,6 @@ enum LyricsModel: String, CaseIterable, Identifiable {
     var cohereModelId: String? {
         switch self {
         case .cohere2: return "CohereLabs/cohere-transcribe-2.0"
-        case .cohereNano: return "CohereLabs/cohere-transcribe-2.0-nano"
         default: return nil
         }
     }
@@ -41,7 +38,7 @@ enum LyricsModel: String, CaseIterable, Identifiable {
     var whisperKitName: String? {
         switch self {
         case .whisperTurbo: return "openai_whisper-large-v3-v20240930_turbo_632MB"
-        case .senseVoice, .cohere2, .cohereNano: return nil
+        case .senseVoice, .cohere2: return nil
         }
     }
 
