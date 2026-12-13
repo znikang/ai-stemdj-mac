@@ -6,7 +6,7 @@ import Foundation
 /// its own (separate from Cohere's: different transformers):
 ///   ~/Library/Application Support/StemDJ/acestep/  src (the code), venv, checkpoints (models)
 /// Set up on first use: the code at a pinned commit, `uv sync` from its lockfile (PyTorch,
-/// MLX … a few GB), then the models from Hugging Face (several GB).
+/// MLX … ≈ 1.2 GB), then the models from Hugging Face (≈ 6 GB without the unused LM).
 enum AceStepEngine {
     /// ACE-Step-1.5 commit the app is tested with.
     static let commit = "ca1e85fe9430179831e6bc6be790c332190a3866"
@@ -50,7 +50,7 @@ enum AceStepEngine {
         try fm.createDirectory(at: src, withIntermediateDirectories: true)
         try await CohereEngine.run(URL(fileURLWithPath: "/usr/bin/tar"), ["-xzf", tmp.path, "-C", src.path, "--strip-components", "1"])
         try? fm.removeItem(at: tmp)
-        status("改風格第一次使用：安裝 PyTorch、MLX 等套件（幾 GB，只要一次）…")
+        status("改風格第一次使用：安裝 PyTorch、MLX 等套件（約 1.2 GB，只要一次）…")
         try await CohereEngine.run(uv, ["sync", "--project", src.path, "--frozen", "--python", "3.12", "--no-dev"], env: uvEnv)
         fm.createFile(atPath: readyMark.path, contents: Data())
     }

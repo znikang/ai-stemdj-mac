@@ -260,7 +260,7 @@ private struct StyleCoverSheet: View {
             Text(lyrics == nil ? "這首沒有歌詞，會做成純演奏。" : "關掉就做成純演奏（不含人聲）。")
                 .font(.caption).foregroundStyle(.secondary)
             if !AceStepEngine.isPrepared {
-                Text("第一次使用要下載程式、Python 套件和模型，總共十幾 GB，要等一段時間；之後就不用。")
+                Text("第一次使用要下載 Python 套件（約 1.2 GB）和模型（約 6 GB），要等一段時間；之後就不用。")
                     .font(.caption).foregroundStyle(.orange)
             }
             #if !arch(arm64)
