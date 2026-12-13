@@ -64,6 +64,7 @@ private struct DoneView: View {
                     }
                     ChordPane(song: song)
                     LyricsPane(song: song)
+                    StyleCoverPane(song: song)
                     if let e = player.error { Text(e).foregroundStyle(.red) }
                 }
                 .padding(20)

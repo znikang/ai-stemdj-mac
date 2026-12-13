@@ -32,13 +32,13 @@ enum CohereEngine {
     // MARK: - setup
 
     /// uv: one already installed, or its official standalone build (MIT / Apache-2.0).
-    private static func uv(status: @escaping @Sendable (String) -> Void) async throws -> URL {
+    static func uv(status: @escaping @Sendable (String) -> Void) async throws -> URL {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         for p in ["/opt/homebrew/bin/uv", "/usr/local/bin/uv", "\(home)/.local/bin/uv", "\(home)/.cargo/bin/uv",
                   dir.appendingPathComponent("uv/uv").path] where FileManager.default.isExecutableFile(atPath: p) {
             return URL(fileURLWithPath: p)
         }
-        status("Cohere 第一次使用：下載 uv（Python 管理工具）…")
+        status("第一次使用：下載 uv（Python 管理工具）…")
         #if arch(arm64)
         let triple = "aarch64-apple-darwin"
         #else
@@ -139,11 +139,12 @@ enum CohereEngine {
     // MARK: - processes
 
     /// Runs a program; stdout lines go to `line`; a failure carries the end of its output.
-    private static func run(_ exe: URL, _ args: [String], env: [String: String]? = nil,
-                            line: (@Sendable (String) -> Void)? = nil) async throws {
+    static func run(_ exe: URL, _ args: [String], env: [String: String]? = nil, cwd: URL? = nil,
+                    line: (@Sendable (String) -> Void)? = nil) async throws {
         let p = Process()
         p.executableURL = exe
         p.arguments = args
+        if let cwd { p.currentDirectoryURL = cwd }
         if let env {
             var e = ProcessInfo.processInfo.environment
             for (k, v) in env { e[k] = v }

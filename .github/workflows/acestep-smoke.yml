@@ -1,0 +1,58 @@
+name: ACE-Step cover smoke test
+
+# Runs Resources/ace_cover.py (StemDJ's 改風格) the way the app sets it up: ACE-Step at the
+# pinned commit, `uv sync --frozen`, models without the LM, on CPU (no GPU here), on a
+# short synthesized clip.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["Resources/ace_cover.py", "Sources/StemDJMac/AceStepEngine.swift", ".github/workflows/acestep-smoke.yml"]
+
+jobs:
+  smoke:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - name: ACE-Step (same commit and steps as the app)
+        run: |
+          COMMIT=$(sed -n 's/.*static let commit = "\([0-9a-f]*\)".*/\1/p' Sources/StemDJMac/AceStepEngine.swift)
+          echo "commit $COMMIT"
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          mkdir -p ace/src
+          curl -Ls "https://codeload.github.com/ACE-Step/ACE-Step-1.5/tar.gz/$COMMIT" | tar -xz -C ace/src --strip-components 1
+          UV_PROJECT_ENVIRONMENT="$PWD/ace/venv" uv sync --project ace/src --frozen --python 3.12 --no-dev
+          du -sh ace/venv
+      - name: Test clip (piano-ish chords, 20 s)
+        run: |
+          ace/venv/bin/python - <<'PY'
+          import numpy as np, soundfile as sf
+          sr = 44100; t = np.arange(int(sr * 20)) / sr; y = np.zeros_like(t)
+          prog = [[60, 64, 67], [55, 59, 62], [57, 60, 64], [53, 57, 60]]
+          for k in range(10):
+              seg = (t >= k * 2) & (t < k * 2 + 2); tt = t[seg] - k * 2
+              for m in prog[k % 4]:
+                  f = 440 * 2 ** ((m - 69) / 12)
+                  y[seg] += 0.15 * np.exp(-tt * 1.5) * np.sin(2 * np.pi * f * tt)
+          sf.write("in.wav", np.stack([y, y], 1).astype("float32"), sr)
+          PY
+      - name: Cover (CPU)
+        env:
+          ACESTEP_CHECKPOINTS_DIR: ${{ github.workspace }}/ace/checkpoints
+          HF_HOME: ${{ github.workspace }}/ace/hf
+          TOKENIZERS_PARALLELISM: "false"
+        run: |
+          cd ace/src
+          ../venv/bin/python ../../Resources/ace_cover.py ../../in.wav ../../out.wav "smooth jazz, upright bass, brushed drums, piano trio" 0.7 - unknown cpu 42 2>&1 | grep -v "^\s*$" | tail -40
+          cd ../..
+          du -sh ace/checkpoints/* || true
+          ace/venv/bin/python - <<'PY'
+          import json, soundfile as sf, numpy as np
+          y, sr = sf.read("out.wav")
+          info = json.load(open("out.wav.json"))
+          print("out:", sr, "Hz", y.shape, "seconds:", round(info["seconds"], 1), info)
+          assert abs(len(y) / sr - 20) < 3, len(y) / sr
+          assert np.abs(y).max() > 0.01, "silent"
+          PY
