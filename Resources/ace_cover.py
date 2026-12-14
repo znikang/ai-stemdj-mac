@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
-"""ACE-Step 1.5 "cover" for StemDJ's 改風格: the same song re-made in another style.
+"""ACE-Step 1.5 "complete" for StemDJ's 改風格: keep the original singer, re-make the band.
 
-    python ace_cover.py <in.wav> <out.wav> <caption> <strength 0..1> <lyrics file or -> [language] [device] [seed] [mix|vocals]
+    python ace_cover.py <spec.json>
 
-caption:  the new style in words ("bossa nova, nylon guitar, soft female vocals")
-strength: how closely it follows the song (1 = melody, chords and structure kept;
-          0.2 = loose, mostly the style). It sets two ACE-Step knobs together:
-          audio_cover_strength (structure, 0.3..0.7) and cover_noise_strength (melody
-          retention: how much of the song the generation starts from, 0..0.5). The latter
-          defaults to 0 in ACE-Step = melody not kept at all, which is why covers came out
-          as a different song.
-lyrics:   a text file with the words to sing (the song's own lyrics), or "-" for an
-          instrumental
-language: vocal language ("zh", "ja", "en", … or "unknown")
-device:   auto (mps / mlx on Apple Silicon, else cpu) / mps / cpu
-seed:     -1 = random
+spec.json:
+  src       the song's vocals stem (any rate)
+  out       where to write the result (48 kHz stereo WAV) + <out>.json
+  caption   the new style ("acoustic guitar only, fingerstyle, no drums")
+  tracks    instruments to add, ACE-Step track names (guitar, keyboard, bass, drums,
+            strings, brass, woodwinds, synth, percussion); empty = the model decides
+  lyrics    the song's words (helps it follow the phrasing), "" = none
+  language  vocal language ("zh", "ja", "en", … "unknown")
+  bpm, key  from StemDJ's beat / chord analysis (optional; key like "C major", "A minor")
+  steps     diffusion steps (base model: 32 default)
+  seed      -1 = random
+  device    auto / mps / cpu
 
-Runs the official ACE-Step code (MIT) with its turbo DiT; the 5 Hz LM is not used for
-covers. Models go to $ACESTEP_CHECKPOINTS_DIR (downloaded on first use). Prints
-"P <0..1>" progress and "S <text>" status lines on stdout; writes a 48 kHz stereo WAV
-and <out>.json: {"seconds", "device", "seed"}.
+Earlier this was a "cover" (whole song re-made by the turbo model); it never sounded
+like the song, because the singer was re-generated too. "complete" needs the base model
+(downloaded on first use, ≈4.5 GB) and PyTorch (ACE-Step's MLX sampler is turbo-only).
+Prints "P <0..1>" progress and "S <text>" status lines on stdout.
 """
 import json
 import os
@@ -28,16 +28,17 @@ import sys
 import tempfile
 import time
 
+TRACKS = {"woodwinds", "brass", "fx", "synth", "strings", "percussion",
+          "keyboard", "guitar", "bass", "drums", "backing_vocals"}
+LM_DIR = "acestep-5Hz-lm-1.7B"
+
 
 def say(*a):
     print(*a, flush=True)
 
 
-LM_DIR = "acestep-5Hz-lm-1.7B"
-
-
 def ensure_models():
-    """The main model without its 1.7B LM (≈3.5 GB), which covers never load.
+    """The main model without its 1.7B LM (≈3.5 GB), which is never loaded here.
 
     ACE-Step's own check wants every main component, LM included, before it will start;
     a small stand-in index in the LM folder satisfies it (it is never opened, as no LLM
@@ -45,34 +46,28 @@ def ensure_models():
     from acestep.model_downloader import MAIN_MODEL_REPO, check_main_model_exists, get_checkpoints_dir
     ckpt = get_checkpoints_dir()
     ckpt.mkdir(parents=True, exist_ok=True)
-    lm = ckpt / LM_DIR
-    marker = lm / "model.safetensors.index.json"
     if check_main_model_exists(ckpt):
         return
     say("S downloading models")
     from huggingface_hub import snapshot_download
     snapshot_download(repo_id=MAIN_MODEL_REPO, local_dir=str(ckpt), ignore_patterns=[f"{LM_DIR}/*"])
     if not check_main_model_exists(ckpt):
+        lm = ckpt / LM_DIR
         lm.mkdir(parents=True, exist_ok=True)
+        marker = lm / "model.safetensors.index.json"
         if not marker.exists():
-            marker.write_text(json.dumps({"metadata": {"stemdj": "stand-in: the LM is not used for covers"},
+            marker.write_text(json.dumps({"metadata": {"stemdj": "stand-in: the LM is not used here"},
                                           "weight_map": {}}))
 
 
 def main():
-    src, out, caption = sys.argv[1], sys.argv[2], sys.argv[3]
-    strength = max(0.0, min(1.0, float(sys.argv[4])))
-    lyrics_path = sys.argv[5]
-    language = sys.argv[6] if len(sys.argv) > 6 else "unknown"
-    device = sys.argv[7] if len(sys.argv) > 7 else "auto"
-    seed = int(sys.argv[8]) if len(sys.argv) > 8 else -1
-    vocals_only = (sys.argv[9] if len(sys.argv) > 9 else "mix") == "vocals"
-
-    lyrics = ""
-    if lyrics_path != "-" and os.path.exists(lyrics_path):
-        with open(lyrics_path, encoding="utf-8") as f:
-            lyrics = f.read().strip()
-    instrumental = not lyrics
+    with open(sys.argv[1], encoding="utf-8") as f:
+        spec = json.load(f)
+    src, out = spec["src"], spec["out"]
+    tracks = [t for t in spec.get("tracks") or [] if t in TRACKS]
+    lyrics = (spec.get("lyrics") or "").strip()
+    seed = int(spec.get("seed", -1))
+    device = spec.get("device", "auto")
 
     say("S loading")
     ensure_models()
@@ -81,37 +76,28 @@ def main():
 
     dit = AceStepHandler()
     root = os.path.dirname(os.path.abspath(__import__("acestep").__file__))
-    msg, ok = dit.initialize_service(
-        project_root=os.path.dirname(root),
-        config_path="acestep-v15-turbo",
-        device=device,
-        # PyTorch (MPS), not ACE-Step's MLX DiT: its MLX sampler ignores cover_noise_strength
-        # (checked at ca1e85f: _mlx_run_diffusion has no such argument), so on MLX the cover
-        # never starts from the song and keeps none of its melody.
-        use_mlx_dit=False,
-    )
+    say("S loading base model")  # downloads acestep-v15-base on first use
+    msg, ok = dit.initialize_service(project_root=os.path.dirname(root), config_path="acestep-v15-base",
+                                     device=device, use_mlx_dit=False)
     if not ok:
         say(f"S {msg}")
         sys.exit(2)
     say(f"S device {dit.device}")
 
+    instruction = ("Complete the input track with " + " | ".join(t.upper() for t in tracks) + ":"
+                   if tracks else "Complete the input track:")
     params = GenerationParams(
-        task_type="cover",
+        task_type="complete",
+        instruction=instruction,
         src_audio=src,
-        caption=caption,
+        caption=spec.get("caption", ""),
         lyrics=lyrics if lyrics else "[Instrumental]",
-        instrumental=instrumental,
-        vocal_language=language if not instrumental else "unknown",
-        # lower = the song's codes steer only the first steps and the caption the rest.
-        # With only the vocals as reference, the start is pure noise (all 8 steps to build a
-        # full band: starting from the bare vocals left the backing thin).
-        # The vocals' codes also carry "no instruments": if they steer most steps the result
-        # stays a cappella, so with vocals only they steer the early steps (melody, phrasing)
-        # and the caption has the later half to bring in the band.
-        audio_cover_strength=(0.25 + 0.35 * strength) if vocals_only else (0.3 + 0.4 * strength),
-        # turbo has 8 fixed steps (t = 1 … 0.3 or 0.125): starting at t <= 0.3 leaves one
-        # step and the song comes back unchanged, so the top of the range is t = 0.5
-        cover_noise_strength=0.0 if vocals_only else max(0.0, min(0.5, (strength - 0.2) / 0.8 * 0.5)),
+        vocal_language=spec.get("language") or "unknown",
+        bpm=int(round(spec["bpm"])) if spec.get("bpm") else None,
+        keyscale=spec.get("key") or "",
+        inference_steps=int(spec.get("steps", 32)),
+        guidance_scale=7.0,
+        shift=3.0,
         thinking=False,
         use_cot_metas=False,
         use_cot_caption=False,

@@ -1,12 +1,12 @@
 import Foundation
 
-/// ACE-Step 1.5 (MIT, ACE Studio / StepFun) for 改風格: the song re-made in another style
-/// ("cover": melody, chords and structure from the song, the sound from a description).
+/// ACE-Step 1.5 (MIT, ACE Studio / StepFun) for 改風格: the original singer kept, a new band
+/// made around them ("complete" with the base model).
 /// Runs the official Python code with its MLX path on Apple Silicon, in an environment of
 /// its own (separate from Cohere's: different transformers):
 ///   ~/Library/Application Support/StemDJ/acestep/  src (the code), venv, checkpoints (models)
 /// Set up on first use: the code at a pinned commit, `uv sync` from its lockfile (PyTorch,
-/// MLX … ≈ 1.2 GB), then the models from Hugging Face (≈ 6 GB without the unused LM).
+/// MLX … ≈ 1.2 GB), then the models from Hugging Face (≈ 6 GB without the unused LM, plus the base DiT ≈ 4.5 GB).
 enum AceStepEngine {
     /// ACE-Step-1.5 commit the app is tested with.
     static let commit = "ca1e85fe9430179831e6bc6be790c332190a3866"
@@ -57,33 +57,32 @@ enum AceStepEngine {
 
     struct Result { var seconds: Double; var device: String; var seed: Int }
 
-    /// `input` (any sample rate) -> `output` (48 kHz stereo WAV) in the style `caption`.
-    /// `strength` 0…1: how closely it keeps the song. `lyrics` nil = instrumental.
-    static func cover(input: URL, output: URL, caption: String, strength: Double, lyrics: String?, language: String, vocalsOnly: Bool,
-                      status: @escaping @Sendable (String) -> Void,
-                      progress: @escaping @Sendable (Double) -> Void) async throws -> Result {
+    /// Keeps `vocals` (the song's vocals stem) and has ACE-Step's base model add a new band
+    /// in the style `caption` with the instruments `tracks` -> `output` (48 kHz stereo WAV).
+    static func complete(vocals: URL, output: URL, caption: String, tracks: [String], lyrics: String?, language: String,
+                         bpm: Double?, key: String?,
+                         status: @escaping @Sendable (String) -> Void,
+                         progress: @escaping @Sendable (Double) -> Void) async throws -> Result {
         try await prepare(status: status)
         guard let script else { throw CohereEngine.Failure.step("找不到 ace_cover.py") }
-        var lyricsArg = "-"
-        if let lyrics, !lyrics.isEmpty {
-            let f = output.deletingLastPathComponent().appendingPathComponent("lyrics-\(UUID().uuidString).txt")
-            try lyrics.write(to: f, atomically: true, encoding: .utf8)
-            lyricsArg = f.path
-        }
-        defer { if lyricsArg != "-" { try? FileManager.default.removeItem(atPath: lyricsArg) } }
+        var spec: [String: Any] = ["src": vocals.path, "out": output.path, "caption": caption, "tracks": tracks,
+                                   "lyrics": lyrics ?? "", "language": language, "steps": 32, "seed": -1, "device": "auto"]
+        if let bpm { spec["bpm"] = bpm }
+        if let key { spec["key"] = key }
+        let specURL = output.deletingLastPathComponent().appendingPathComponent("spec-\(UUID().uuidString).json")
+        try JSONSerialization.data(withJSONObject: spec).write(to: specURL)
+        defer { try? FileManager.default.removeItem(at: specURL) }
         status("改風格：載入模型（第一次會從 Hugging Face 下載，要一陣子）…")
         var env = ProcessInfo.processInfo.environment
         env["ACESTEP_CHECKPOINTS_DIR"] = checkpoints.path
         env["HF_HOME"] = dir.appendingPathComponent("hf").path
-        env["ACESTEP_LM_BACKEND"] = "mlx"
         env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
         env["TOKENIZERS_PARALLELISM"] = "false"
-        try await CohereEngine.run(python, [script.path, input.path, output.path, caption, String(strength), lyricsArg, language,
-                                            "auto", "-1", vocalsOnly ? "vocals" : "mix"],
-                                   env: env, cwd: src) { line in
+        try await CohereEngine.run(python, [script.path, specURL.path], env: env, cwd: src) { line in
             if line.hasPrefix("P "), let p = Double(line.dropFirst(2)) { progress(p) }
+            else if line.hasPrefix("S loading base model") { status("改風格：載入伴奏模型（第一次要下載約 4.5 GB）…") }
             else if line.hasPrefix("S Decoding") { status("改風格：輸出音訊…") }
-            else if line.hasPrefix("S Preparing inputs") { status("改風格：讀歌、生成中…") }
+            else if line.hasPrefix("S Preparing inputs") { status("改風格：編伴奏中…") }
         }
         let info = (try? Data(contentsOf: URL(fileURLWithPath: output.path + ".json")))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]

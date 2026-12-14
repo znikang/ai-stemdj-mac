@@ -11,6 +11,8 @@ struct StyleCover: Codable, Identifiable, Equatable {
     var sung: Bool
     /// true = the whole song was the reference; false/nil = the vocals only
     var fullMix: Bool?
+    /// instruments asked for (ACE-Step track names); nil = an old cover-mode version
+    var tracks: [String]?
     var createdAt: Date
     var seconds: Double
     var file: String
@@ -28,18 +30,23 @@ final class StyleCoverWorker: ObservableObject {
     private var task: Task<Void, Never>?
     private var running: String?
 
-    static let presets: [(label: String, caption: String)] = [
-        ("爵士", "smooth jazz, upright bass, brushed drums, piano trio, warm"),
-        ("Lo-fi", "lo-fi hip hop, mellow, vinyl crackle, soft drums, chill"),
-        ("Bossa nova", "bossa nova, nylon guitar, soft percussion, relaxed"),
-        ("搖滾", "rock, distorted electric guitars, powerful drums, energetic"),
-        ("EDM", "EDM, festival, big synth leads, four on the floor, energetic"),
-        ("鋼琴獨奏", "solo piano, emotional, expressive, acoustic grand piano"),
-        ("弦樂", "orchestral, string ensemble, cinematic, lush"),
-        ("8-bit", "8-bit chiptune, retro video game, square waves"),
-        ("R&B", "contemporary R&B, smooth groove, warm bass, soulful"),
-        ("民謠", "acoustic folk, fingerpicked guitar, intimate"),
-        ("木吉他", "acoustic guitar only, unplugged, fingerstyle, no drums, no electric guitar, no bass"),
+    /// ACE-Step track names offered as instruments, with their labels.
+    static let instruments: [(name: String, label: String)] = [
+        ("guitar", "吉他"), ("keyboard", "鋼琴／鍵盤"), ("bass", "貝斯"), ("drums", "鼓"),
+        ("strings", "弦樂"), ("brass", "銅管"), ("woodwinds", "木管"), ("synth", "合成器"), ("percussion", "打擊樂"),
+    ]
+
+    static let presets: [(label: String, caption: String, tracks: [String])] = [
+        ("木吉他", "acoustic guitar only, unplugged, fingerstyle, intimate, no drums, no electric guitar", ["guitar"]),
+        ("鋼琴", "solo piano accompaniment, emotional, acoustic grand piano, no drums", ["keyboard"]),
+        ("爵士", "smooth jazz, piano trio, upright bass, brushed drums, warm", ["keyboard", "bass", "drums"]),
+        ("Bossa nova", "bossa nova, nylon guitar, soft percussion, relaxed", ["guitar", "percussion", "bass"]),
+        ("Lo-fi", "lo-fi hip hop, mellow, vinyl crackle, soft drums, electric piano", ["keyboard", "drums", "bass"]),
+        ("弦樂", "orchestral strings, cinematic, lush", ["strings"]),
+        ("搖滾", "rock band, distorted electric guitars, powerful drums, bass", ["guitar", "bass", "drums"]),
+        ("EDM", "EDM, festival, big synth leads, four on the floor", ["synth", "drums", "bass"]),
+        ("R&B", "contemporary R&B, smooth groove, warm bass, electric piano", ["keyboard", "bass", "drums"]),
+        ("8-bit", "8-bit chiptune, retro video game, square waves", ["synth"]),
     ]
 
     func folder(_ library: Library, _ s: Song) -> URL { library.dir(s).appendingPathComponent("covers", isDirectory: true) }
@@ -89,43 +96,38 @@ final class StyleCoverWorker: ObservableObject {
         return (text, lang)
     }
 
-    /// `fullMix`: give ACE-Step the whole song (closest, but its instruments leak through and
-    /// the style words lose) or just the vocals (melody and words only, the caption decides the band).
-    func start(_ library: Library, _ s: Song, caption: String, strength: Double, sing: Bool, fullMix: Bool) {
+    /// "Am" -> "A minor", "Eb" -> "Eb major" (ACE-Step's keyscale), nil if unknown.
+    static func keyscale(_ k: String?) -> String? {
+        guard let k, !k.isEmpty else { return nil }
+        return k.hasSuffix("m") ? String(k.dropLast()) + " minor" : k + " major"
+    }
+
+    /// Keeps the song's vocals stem and has ACE-Step add a new band (`tracks`, `caption`),
+    /// then saves the result as a new version.
+    func start(_ library: Library, _ s: Song, caption: String, tracks: [String]) {
         guard running == nil else { return }
         let id = s.id
         running = id
         status[id] = "準備中…"
         progress[id] = 0
-        let stems = library.stemFiles(s)
         let vocalsIndex = kStemNames.firstIndex(of: "vocals") ?? 3
-        let lyrics = sing ? Self.lyrics(library, s) : nil
+        let vocals = library.stemFiles(s)[vocalsIndex]
+        let lyrics = Self.lyrics(library, s)
+        let bpm = s.bpm
+        let key = Self.keyscale(s.key)
         let outDir = folder(library, s)
         task = Task { [weak self] in
             let report: @Sendable (String) -> Void = { m in Task { @MainActor in self?.status[id] = m } }
             let prog: @Sendable (Double) -> Void = { p in Task { @MainActor in self?.progress[id] = p } }
             let work = FileManager.default.temporaryDirectory.appendingPathComponent("cover-\(UUID().uuidString)")
             do {
+                guard FileManager.default.fileExists(atPath: vocals.path) else { throw CohereEngine.Failure.step("找不到人聲軌，要先分軌") }
                 try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(at: work) }
-                // the song from its stems (no original is kept): all of them, or no vocals for an instrumental
-                let input = work.appendingPathComponent("in.wav")
-                try await Task.detached(priority: .userInitiated) {
-                    var left: [Float] = [], right: [Float] = []
-                    for (i, f) in stems.enumerated() where FileManager.default.fileExists(atPath: f.path) {
-                        if fullMix ? (!sing && i == vocalsIndex) : i != vocalsIndex { continue }
-                        let a = try AudioIO.decode(f)
-                        if left.isEmpty { left = a.left; right = a.right; continue }
-                        let n = min(left.count, a.count)
-                        for k in 0..<n { left[k] += a.left[k]; right[k] += a.right[k] }
-                    }
-                    guard !left.isEmpty else { throw CohereEngine.Failure.step("找不到分好的軌") }
-                    try AudioIO.writeWav(StereoAudio(left: left, right: right), to: input)
-                }.value
                 let wav = work.appendingPathComponent("out.wav")
-                let r = try await AceStepEngine.cover(input: input, output: wav, caption: caption, strength: strength,
-                                                      lyrics: lyrics?.text, language: lyrics?.language ?? "unknown", vocalsOnly: !fullMix,
-                                                      status: report, progress: prog)
+                let r = try await AceStepEngine.complete(vocals: vocals, output: wav, caption: caption, tracks: tracks,
+                                                         lyrics: lyrics?.text, language: lyrics?.language ?? "unknown",
+                                                         bpm: bpm, key: key, status: report, progress: prog)
                 report("存檔中…")
                 let cid = String(UUID().uuidString.prefix(8))
                 let file = "\(cid).m4a"
@@ -136,7 +138,7 @@ final class StyleCoverWorker: ObservableObject {
                 await MainActor.run {
                     guard let self else { return }
                     var list = self.covers(library, s)
-                    list.append(StyleCover(id: cid, style: caption, strength: strength, sung: lyrics != nil, fullMix: fullMix,
+                    list.append(StyleCover(id: cid, style: caption, strength: 1, sung: true, fullMix: nil, tracks: tracks,
                                            createdAt: Date(), seconds: r.seconds, file: file))
                     self.save(list, library, s)
                     self.status[id] = nil
@@ -186,7 +188,7 @@ struct StyleCoverPane: View {
                 }
             }
             if list.isEmpty && worker.status[song.id] == nil {
-                Text("用 AI 把這首歌改成別的風格（旋律、和弦照原曲，編曲和音色換掉）。產生的是新的錄音，原唱的聲音不會保留。")
+                Text("保留原唱，用 AI 照你選的風格重新編一套伴奏（例如只剩木吉他）。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(list) { c in
@@ -196,7 +198,8 @@ struct StyleCoverPane: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(c.style).lineLimit(1)
-                        Text("貼近原曲 \(Int(c.strength * 100))% · \(c.fullMix == true ? "參考整首" : "參考人聲") · \(c.sung ? "唱歌詞" : "純演奏") · 生成 \(formatTime(c.seconds))")
+                        Text((c.tracks.map { t in "原唱＋" + (t.isEmpty ? "AI 自選樂器" : t.compactMap { n in StyleCoverWorker.instruments.first { $0.name == n }?.label }.joined(separator: "、")) }
+                              ?? "舊版改編（貼近原曲 \(Int(c.strength * 100))%）") + " · 生成 \(formatTime(c.seconds))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -229,55 +232,55 @@ struct StyleCoverPane: View {
     }
 }
 
-/// Pick the style and how close to stay to the song.
+/// Pick the style and the instruments for the new band.
 private struct StyleCoverSheet: View {
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) private var dismiss
     let song: Song
-    @AppStorage("coverStyle") private var caption = StyleCoverWorker.presets[0].caption
-    @AppStorage("coverStrength2") private var strength = 0.7
-    @AppStorage("coverSing") private var sing = true
-    @AppStorage("coverFullMix") private var fullMix = false
+    @AppStorage("coverStyle3") private var caption = StyleCoverWorker.presets[0].caption
+    @AppStorage("coverTracks") private var tracksRaw = StyleCoverWorker.presets[0].tracks.joined(separator: ",")
+
+    private var tracks: [String] { tracksRaw.split(separator: ",").map(String.init) }
 
     var body: some View {
-        let lyrics = StyleCoverWorker.lyrics(library, song)
+        let hasVocals = FileManager.default.fileExists(atPath: library.stemFiles(song)[kStemNames.firstIndex(of: "vocals") ?? 3].path)
         VStack(alignment: .leading, spacing: 14) {
             Text("改風格：\(song.title)").font(.title3.bold())
+            Text("保留原唱人聲，AI 照下面的設定重新編伴奏。").foregroundStyle(.secondary)
             Text("風格").font(.headline)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 6) {
                 ForEach(StyleCoverWorker.presets, id: \.label) { p in
-                    Button(p.label) { caption = p.caption }
+                    Button(p.label) { caption = p.caption; tracksRaw = p.tracks.joined(separator: ",") }
                         .buttonStyle(.bordered)
                         .tint(caption == p.caption ? .accentColor : nil)
                 }
             }
-            TextField("用英文描述想要的風格，例如：bossa nova, nylon guitar, soft female vocals", text: $caption, axis: .vertical)
+            TextField("用英文描述想要的伴奏，例如：acoustic guitar only, fingerstyle, no drums", text: $caption, axis: .vertical)
                 .lineLimit(2...4)
-            Text("英文描述效果最好：曲風、樂器、人聲、氣氛。不要的也寫出來，例如 acoustic guitar only, no drums, no electric guitar。").font(.caption).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("貼近原曲")
-                    Slider(value: $strength, in: 0.2...1.0, step: 0.05)
-                    Text("\(Int(strength * 100))%").monospacedDigit().frame(width: 44, alignment: .trailing)
+            Text("英文描述效果最好：曲風、樂器、氣氛；不要的也寫出來（no drums）。").font(.caption).foregroundStyle(.secondary)
+            Text("樂器").font(.headline)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 6) {
+                ForEach(StyleCoverWorker.instruments, id: \.name) { ins in
+                    Toggle(ins.label, isOn: Binding(
+                        get: { tracks.contains(ins.name) },
+                        set: { on in
+                            var t = tracks.filter { $0 != ins.name }
+                            if on { t.append(ins.name) }
+                            tracksRaw = t.joined(separator: ",")
+                        }))
+                    .toggleStyle(.button)
                 }
-                Text("高：旋律、和弦、段落都照原曲（太高會跟原曲很像、風格變化小）；低：比較自由，主要是風格。建議從 70% 開始試。").font(.caption).foregroundStyle(.secondary)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Picker("參考原曲的", selection: $fullMix) {
-                    Text("只有人聲（建議）").tag(false)
-                    Text("整首").tag(true)
-                }
-                .pickerStyle(.segmented)
-                Text(fullMix ? "整首：最像原曲，但原本的樂器（鼓、電吉他）會留下來，風格描述比較沒用。"
-                             : "只有人聲：只拿旋律和歌詞，伴奏完全照風格描述重做。")
-                    .font(.caption).foregroundStyle(.secondary)
+            Text(tracks.isEmpty ? "沒選樂器：讓 AI 自己決定。" : "只會加這些樂器。").font(.caption).foregroundStyle(.secondary)
+            if !hasVocals {
+                Text("這首沒有人聲軌，要先分軌。").font(.caption).foregroundStyle(.red)
             }
-            Toggle("唱歌詞（用這首抓到的歌詞）", isOn: $sing).disabled(lyrics == nil)
-            Text(lyrics == nil ? "這首沒有歌詞，會做成純演奏。" : "關掉就做成純演奏（不含人聲）。")
-                .font(.caption).foregroundStyle(.secondary)
             if !AceStepEngine.isPrepared {
-                Text("第一次使用要下載 Python 套件（約 1.2 GB）和模型（約 6 GB），要等一段時間；之後就不用。")
+                Text("第一次使用要下載 Python 套件（約 1.2 GB）和模型（約 10 GB），要等一段時間；之後就不用。")
                     .font(.caption).foregroundStyle(.orange)
+            } else {
+                Text("第一次用這個做法要再下載伴奏模型（約 4.5 GB）。生成比較慢，一首歌可能要好幾分鐘。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             #if !arch(arm64)
             Text("這台 Mac 不是 Apple 晶片，會非常慢。").font(.caption).foregroundStyle(.red)
@@ -287,11 +290,11 @@ private struct StyleCoverSheet: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("開始") {
                     StyleCoverWorker.shared.start(library, song, caption: caption.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                  strength: strength, sing: sing && lyrics != nil, fullMix: fullMix)
+                                                  tracks: tracks)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(caption.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(caption.trimmingCharacters(in: .whitespaces).isEmpty || !hasVocals)
             }
         }
         .padding(20)

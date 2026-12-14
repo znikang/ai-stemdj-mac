@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["Resources/ace_cover.py", "Sources/StemDJMac/AceStepEngine.swift", "scripts/ace_cover_eval.py", ".github/workflows/acestep-smoke.yml"]
+    paths: ["Resources/ace_cover.py", "Sources/StemDJMac/AceStepEngine.swift", ".github/workflows/acestep-smoke.yml"]
 
 jobs:
   smoke:
@@ -25,32 +25,44 @@ jobs:
           curl -Ls "https://codeload.github.com/ACE-Step/ACE-Step-1.5/tar.gz/$COMMIT" | tar -xz -C ace/src --strip-components 1
           UV_PROJECT_ENVIRONMENT="$PWD/ace/venv" uv sync --project ace/src --frozen --python 3.12 --no-dev
           du -sh ace/venv
-      - name: Test clip (melody over C G Am F, 12 s)
+      - name: Test "vocals" (a sung-like melody, 12 s)
         run: |
           ace/venv/bin/python - <<'PY'
           import numpy as np, soundfile as sf
           sr = 44100; t = np.arange(int(sr * 12)) / sr; y = np.zeros_like(t)
-          prog = [[48, 52, 55], [43, 47, 50], [45, 48, 52], [41, 45, 48]]
-          mel = [72, 74, 76, 79, 74, 71, 67, 71, 72, 69, 76, 72, 69, 65, 69, 72]
-          def note(m, a, b, g):
-              seg = (t >= a) & (t < b); tt = t[seg] - a; f = 440 * 2 ** ((m - 69) / 12)
-              y[seg] += g * np.exp(-tt * 2) * (np.sin(2*np.pi*f*tt) + 0.4*np.sin(4*np.pi*f*tt))
-          for k in range(6):
-              for m in prog[k % 4]: note(m, k * 2, k * 2 + 2, 0.08)
-          for k in range(24): note(mel[k % 16], k * 0.5, k * 0.5 + 0.5, 0.2)
-          sf.write("in.wav", np.stack([y, y], 1).astype("float32"), sr)
+          mel = [64, 67, 69, 72, 69, 67, 64, 62, 64, 67, 64, 60]
+          for k, m in enumerate(mel):
+              seg = (t >= k) & (t < k + 0.9); tt = t[seg] - k; f = 440 * 2 ** ((m - 69) / 12)
+              vib = 1 + 0.006 * np.sin(2 * np.pi * 5.5 * tt)
+              y[seg] += 0.25 * np.minimum(1, tt * 20) * np.exp(-tt * 0.8) * (np.sin(2*np.pi*f*vib*tt) + 0.3*np.sin(4*np.pi*f*vib*tt))
+          sf.write("vocals.wav", np.stack([y, y], 1).astype("float32"), sr)
           PY
-      - name: How close each setting stays (CPU)
+      - name: Complete (keep the vocals, add acoustic guitar), CPU
         env:
           ACESTEP_CHECKPOINTS_DIR: ${{ github.workspace }}/ace/checkpoints
           HF_HOME: ${{ github.workspace }}/ace/hf
           TOKENIZERS_PARALLELISM: "false"
         run: |
+          cat > spec.json <<JSON
+          {"src": "$PWD/vocals.wav", "out": "$PWD/out.wav", "caption": "acoustic guitar only, fingerstyle, no drums",
+           "tracks": ["guitar"], "lyrics": "", "language": "unknown", "bpm": 60, "key": "C major",
+           "steps": 32, "seed": 42, "device": "cpu"}
+          JSON
           cd ace/src
-          ../venv/bin/python ../../scripts/ace_cover_eval.py ../../in.wav "smooth jazz, piano trio, upright bass, brushed drums" 2>&1 | grep -E "RESULT|REF|Error|error|Traceback" | tail -30
+          ../venv/bin/python ../../Resources/ace_cover.py ../../spec.json 2>&1 | grep -E "^S |^P 1|Error|error|Traceback|instruction" | tail -30
+          cd ../..
+          du -sh ace/checkpoints/* || true
+          ace/venv/bin/python - <<'PY'
+          import json, soundfile as sf, numpy as np
+          y, sr = sf.read("out.wav"); v, vsr = sf.read("vocals.wav")
+          info = json.load(open("out.wav.json"))
+          print("out:", sr, "Hz", y.shape, "seconds:", round(info["seconds"], 1), info)
+          assert abs(len(y) / sr - 12) < 2, len(y) / sr
+          assert np.abs(y).max() > 0.01, "silent"
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: covers
+          name: complete
           path: |
-            in.wav
-            ace/src/out-*.wav
+            vocals.wav
+            out.wav
