@@ -84,7 +84,10 @@ def main():
         project_root=os.path.dirname(root),
         config_path="acestep-v15-turbo",
         device=device,
-        use_mlx_dit=device != "cpu",
+        # PyTorch (MPS), not ACE-Step's MLX DiT: its MLX sampler ignores cover_noise_strength
+        # (checked at ca1e85f: _mlx_run_diffusion has no such argument), so on MLX the cover
+        # never starts from the song and keeps none of its melody.
+        use_mlx_dit=False,
     )
     if not ok:
         say(f"S {msg}")
