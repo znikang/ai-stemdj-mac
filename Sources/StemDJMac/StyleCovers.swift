@@ -124,7 +124,7 @@ final class StyleCoverWorker: ObservableObject {
                 }.value
                 let wav = work.appendingPathComponent("out.wav")
                 let r = try await AceStepEngine.cover(input: input, output: wav, caption: caption, strength: strength,
-                                                      lyrics: lyrics?.text, language: lyrics?.language ?? "unknown",
+                                                      lyrics: lyrics?.text, language: lyrics?.language ?? "unknown", vocalsOnly: !fullMix,
                                                       status: report, progress: prog)
                 report("存檔中…")
                 let cid = String(UUID().uuidString.prefix(8))

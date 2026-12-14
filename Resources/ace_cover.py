@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ACE-Step 1.5 "cover" for StemDJ's 改風格: the same song re-made in another style.
 
-    python ace_cover.py <in.wav> <out.wav> <caption> <strength 0..1> <lyrics file or -> [language] [device] [seed]
+    python ace_cover.py <in.wav> <out.wav> <caption> <strength 0..1> <lyrics file or -> [language] [device] [seed] [mix|vocals]
 
 caption:  the new style in words ("bossa nova, nylon guitar, soft female vocals")
 strength: how closely it follows the song (1 = melody, chords and structure kept;
@@ -66,6 +66,7 @@ def main():
     language = sys.argv[6] if len(sys.argv) > 6 else "unknown"
     device = sys.argv[7] if len(sys.argv) > 7 else "auto"
     seed = int(sys.argv[8]) if len(sys.argv) > 8 else -1
+    vocals_only = (sys.argv[9] if len(sys.argv) > 9 else "mix") == "vocals"
 
     lyrics = ""
     if lyrics_path != "-" and os.path.exists(lyrics_path):
@@ -101,11 +102,14 @@ def main():
         lyrics=lyrics if lyrics else "[Instrumental]",
         instrumental=instrumental,
         vocal_language=language if not instrumental else "unknown",
-        # lower = the song's codes steer only the first steps and the caption the rest
-        audio_cover_strength=0.3 + 0.4 * strength,
+        # lower = the song's codes steer only the first steps and the caption the rest.
+        # With only the vocals as reference, the start is pure noise (all 8 steps to build a
+        # full band: starting from the bare vocals left the backing thin) and the melody comes
+        # from the codes alone, so they steer longer.
+        audio_cover_strength=(0.5 + 0.4 * strength) if vocals_only else (0.3 + 0.4 * strength),
         # turbo has 8 fixed steps (t = 1 … 0.3 or 0.125): starting at t <= 0.3 leaves one
         # step and the song comes back unchanged, so the top of the range is t = 0.5
-        cover_noise_strength=max(0.0, min(0.5, (strength - 0.2) / 0.8 * 0.5)),
+        cover_noise_strength=0.0 if vocals_only else max(0.0, min(0.5, (strength - 0.2) / 0.8 * 0.5)),
         thinking=False,
         use_cot_metas=False,
         use_cot_caption=False,

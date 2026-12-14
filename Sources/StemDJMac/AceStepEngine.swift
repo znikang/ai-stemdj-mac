@@ -59,7 +59,7 @@ enum AceStepEngine {
 
     /// `input` (any sample rate) -> `output` (48 kHz stereo WAV) in the style `caption`.
     /// `strength` 0…1: how closely it keeps the song. `lyrics` nil = instrumental.
-    static func cover(input: URL, output: URL, caption: String, strength: Double, lyrics: String?, language: String,
+    static func cover(input: URL, output: URL, caption: String, strength: Double, lyrics: String?, language: String, vocalsOnly: Bool,
                       status: @escaping @Sendable (String) -> Void,
                       progress: @escaping @Sendable (Double) -> Void) async throws -> Result {
         try await prepare(status: status)
@@ -78,7 +78,8 @@ enum AceStepEngine {
         env["ACESTEP_LM_BACKEND"] = "mlx"
         env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
         env["TOKENIZERS_PARALLELISM"] = "false"
-        try await CohereEngine.run(python, [script.path, input.path, output.path, caption, String(strength), lyricsArg, language],
+        try await CohereEngine.run(python, [script.path, input.path, output.path, caption, String(strength), lyricsArg, language,
+                                            "auto", "-1", vocalsOnly ? "vocals" : "mix"],
                                    env: env, cwd: src) { line in
             if line.hasPrefix("P "), let p = Double(line.dropFirst(2)) { progress(p) }
             else if line.hasPrefix("S Decoding") { status("改風格：輸出音訊…") }
