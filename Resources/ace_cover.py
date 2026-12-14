@@ -60,6 +60,34 @@ def ensure_models():
                                           "weight_map": {}}))
 
 
+def segments(pcm, sr, max_sec=40.0, overlap=1.0):
+    """(start, end) seconds of pieces of at most max_sec, each ending at the quietest
+    200 ms of the vocals in its last third (between sung lines), extended by `overlap`
+    into the next for a crossfade. A whole song in one go needs too much memory (the
+    attention grows with the square of its length: a 4-minute song filled 64 GB)."""
+    import numpy as np
+    hop = int(sr * 0.1)
+    nb = len(pcm) // hop + 1
+    rms = np.array([float(np.sqrt(np.mean(pcm[b * hop:(b + 1) * hop] ** 2))) if len(pcm[b * hop:(b + 1) * hop]) else 0.0
+                    for b in range(nb)])
+    max_b = int(max_sec * 10)
+    cuts, start = [], 0
+    while start < nb:
+        end = min(nb, start + max_b)
+        if end < nb:
+            lo = start + max_b * 2 // 3
+            best, level = end, float("inf")
+            for b in range(lo, end - 1):
+                l = rms[b] + rms[b + 1]
+                if l < level:
+                    level, best = l, b + 1
+            end = best
+        cuts.append((start / 10.0, end / 10.0))
+        start = end
+    total = len(pcm) / sr
+    return [(a, min(total, b + overlap)) for a, b in cuts]
+
+
 def force_eager(dit):
     """Every loaded transformer -> eager attention (float32 softmax). On Apple's MPS the
     SDPA path failed inside transformers' sdpa_attention; eager is what ACE-Step itself
@@ -132,20 +160,71 @@ def main():
         if desc:
             say(f"S {desc}")
 
+    import dataclasses
+    import numpy as np
+    import soundfile as sf
+    import gc
     t0 = time.time()
+    if seed < 0:  # one seed for every piece, so they sound like one band
+        seed = int(np.random.randint(0, 2**31 - 1))
+        config = GenerationConfig(batch_size=1, use_random_seed=False, seeds=[seed], audio_format="wav")
+    pcm, sr = sf.read(src, dtype="float32", always_2d=True)
+    mono = pcm.mean(axis=1)
+    parts = segments(mono, sr)
+    say(f"S {len(parts)} pieces")
+    out_sr, pieces = None, []
+    eager = False
     with tempfile.TemporaryDirectory() as tmp:
-        result = generate_music(dit, None, params, config, save_dir=tmp, progress=progress)
-        failed = not result.success or not result.audios or not result.audios[0].get("path")
-        if failed and "timed out" not in str(result.error):
-            say(f"S retrying with eager attention ({result.error or result.status_message})")
-            say(f"S switched {force_eager(dit)} configs to eager")
-            result = generate_music(dit, None, params, config, save_dir=tmp, progress=progress)
+        for i, (a, b) in enumerate(parts):
+            piece = os.path.join(tmp, f"in{i}.wav")
+            sf.write(piece, pcm[int(a * sr):int(b * sr)], sr)
+            p = dataclasses.replace(params, src_audio=piece, duration=b - a)
+
+            def prog(value=0.0, desc=None, *x, **k):
+                try:
+                    say(f"P {(i + float(value)) / len(parts):.3f}")
+                except (TypeError, ValueError):
+                    pass
+
+            result = generate_music(dit, None, p, config, save_dir=tmp, progress=prog)
             failed = not result.success or not result.audios or not result.audios[0].get("path")
-        if failed:
-            say(f"S failed: {result.error or result.status_message}")
-            sys.exit(3)
-        shutil.move(result.audios[0]["path"], out)
-        used_seed = result.audios[0].get("params", {}).get("seed", seed)
+            if failed and not eager and "timed out" not in str(result.error):
+                say(f"S retrying with eager attention ({result.error or result.status_message})")
+                say(f"S switched {force_eager(dit)} configs to eager")
+                eager = True
+                result = generate_music(dit, None, p, config, save_dir=tmp, progress=prog)
+                failed = not result.success or not result.audios or not result.audios[0].get("path")
+            if failed:
+                say(f"S failed: {result.error or result.status_message}")
+                sys.exit(3)
+            y, out_sr = sf.read(result.audios[0]["path"], dtype="float32", always_2d=True)
+            pieces.append((a, y))
+            os.remove(result.audios[0]["path"])
+            gc.collect()
+            try:
+                import torch
+                if torch.backends.mps.is_available():
+                    torch.mps.empty_cache()
+            except Exception:
+                pass
+        # stitch: each piece placed at its start, 1 s linear crossfade where they overlap
+        total = int(round(len(mono) / sr * out_sr))
+        mix = np.zeros((total, pieces[0][1].shape[1]), dtype=np.float32)
+        weight = np.zeros(total, dtype=np.float32)
+        fade = int(out_sr * 1.0)
+        for k, (a, y) in enumerate(pieces):
+            s0 = int(round(a * out_sr))
+            n = min(len(y), total - s0)
+            w = np.ones(n, dtype=np.float32)
+            if k > 0:
+                w[:min(fade, n)] = np.linspace(0, 1, min(fade, n), dtype=np.float32)
+            if k < len(pieces) - 1:
+                w[max(0, n - fade):] *= np.linspace(1, 0, n - max(0, n - fade), dtype=np.float32)
+            mix[s0:s0 + n] += y[:n] * w[:, None]
+            weight[s0:s0 + n] += w
+        mix /= np.maximum(weight, 1e-3)[:, None]
+        sf.write(out, mix, out_sr)
+        used_seed = seed
     with open(out + ".json", "w", encoding="utf-8") as f:
         json.dump({"seconds": time.time() - t0, "device": str(dit.device), "seed": used_seed}, f)
     say("P 1")
