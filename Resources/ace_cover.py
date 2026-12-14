@@ -104,9 +104,11 @@ def main():
         vocal_language=language if not instrumental else "unknown",
         # lower = the song's codes steer only the first steps and the caption the rest.
         # With only the vocals as reference, the start is pure noise (all 8 steps to build a
-        # full band: starting from the bare vocals left the backing thin) and the melody comes
-        # from the codes alone, so they steer longer.
-        audio_cover_strength=(0.5 + 0.4 * strength) if vocals_only else (0.3 + 0.4 * strength),
+        # full band: starting from the bare vocals left the backing thin).
+        # The vocals' codes also carry "no instruments": if they steer most steps the result
+        # stays a cappella, so with vocals only they steer the early steps (melody, phrasing)
+        # and the caption has the later half to bring in the band.
+        audio_cover_strength=(0.25 + 0.35 * strength) if vocals_only else (0.3 + 0.4 * strength),
         # turbo has 8 fixed steps (t = 1 … 0.3 or 0.125): starting at t <= 0.3 leaves one
         # step and the song comes back unchanged, so the top of the range is t = 0.5
         cover_noise_strength=0.0 if vocals_only else max(0.0, min(0.5, (strength - 0.2) / 0.8 * 0.5)),
