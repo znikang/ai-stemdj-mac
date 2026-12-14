@@ -9,6 +9,8 @@ struct StyleCover: Codable, Identifiable, Equatable {
     var style: String
     var strength: Double
     var sung: Bool
+    /// true = the whole song was the reference; false/nil = the vocals only
+    var fullMix: Bool?
     var createdAt: Date
     var seconds: Double
     var file: String
@@ -37,6 +39,7 @@ final class StyleCoverWorker: ObservableObject {
         ("8-bit", "8-bit chiptune, retro video game, square waves"),
         ("R&B", "contemporary R&B, smooth groove, warm bass, soulful"),
         ("民謠", "acoustic folk, fingerpicked guitar, intimate"),
+        ("木吉他", "acoustic guitar only, unplugged, fingerstyle, no drums, no electric guitar, no bass"),
     ]
 
     func folder(_ library: Library, _ s: Song) -> URL { library.dir(s).appendingPathComponent("covers", isDirectory: true) }
@@ -86,7 +89,9 @@ final class StyleCoverWorker: ObservableObject {
         return (text, lang)
     }
 
-    func start(_ library: Library, _ s: Song, caption: String, strength: Double, sing: Bool) {
+    /// `fullMix`: give ACE-Step the whole song (closest, but its instruments leak through and
+    /// the style words lose) or just the vocals (melody and words only, the caption decides the band).
+    func start(_ library: Library, _ s: Song, caption: String, strength: Double, sing: Bool, fullMix: Bool) {
         guard running == nil else { return }
         let id = s.id
         running = id
@@ -108,7 +113,7 @@ final class StyleCoverWorker: ObservableObject {
                 try await Task.detached(priority: .userInitiated) {
                     var left: [Float] = [], right: [Float] = []
                     for (i, f) in stems.enumerated() where FileManager.default.fileExists(atPath: f.path) {
-                        if !sing && i == vocalsIndex { continue }
+                        if fullMix ? (!sing && i == vocalsIndex) : i != vocalsIndex { continue }
                         let a = try AudioIO.decode(f)
                         if left.isEmpty { left = a.left; right = a.right; continue }
                         let n = min(left.count, a.count)
@@ -131,7 +136,7 @@ final class StyleCoverWorker: ObservableObject {
                 await MainActor.run {
                     guard let self else { return }
                     var list = self.covers(library, s)
-                    list.append(StyleCover(id: cid, style: caption, strength: strength, sung: lyrics != nil,
+                    list.append(StyleCover(id: cid, style: caption, strength: strength, sung: lyrics != nil, fullMix: fullMix,
                                            createdAt: Date(), seconds: r.seconds, file: file))
                     self.save(list, library, s)
                     self.status[id] = nil
@@ -191,7 +196,7 @@ struct StyleCoverPane: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(c.style).lineLimit(1)
-                        Text("貼近原曲 \(Int(c.strength * 100))% · \(c.sung ? "唱歌詞" : "純演奏") · 生成 \(formatTime(c.seconds))")
+                        Text("貼近原曲 \(Int(c.strength * 100))% · \(c.fullMix == true ? "參考整首" : "參考人聲") · \(c.sung ? "唱歌詞" : "純演奏") · 生成 \(formatTime(c.seconds))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -232,6 +237,7 @@ private struct StyleCoverSheet: View {
     @AppStorage("coverStyle") private var caption = StyleCoverWorker.presets[0].caption
     @AppStorage("coverStrength2") private var strength = 0.7
     @AppStorage("coverSing") private var sing = true
+    @AppStorage("coverFullMix") private var fullMix = false
 
     var body: some View {
         let lyrics = StyleCoverWorker.lyrics(library, song)
@@ -247,7 +253,7 @@ private struct StyleCoverSheet: View {
             }
             TextField("用英文描述想要的風格，例如：bossa nova, nylon guitar, soft female vocals", text: $caption, axis: .vertical)
                 .lineLimit(2...4)
-            Text("英文描述效果最好：曲風、樂器、人聲、氣氛。").font(.caption).foregroundStyle(.secondary)
+            Text("英文描述效果最好：曲風、樂器、人聲、氣氛。不要的也寫出來，例如 acoustic guitar only, no drums, no electric guitar。").font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("貼近原曲")
@@ -255,6 +261,16 @@ private struct StyleCoverSheet: View {
                     Text("\(Int(strength * 100))%").monospacedDigit().frame(width: 44, alignment: .trailing)
                 }
                 Text("高：旋律、和弦、段落都照原曲（太高會跟原曲很像、風格變化小）；低：比較自由，主要是風格。建議從 70% 開始試。").font(.caption).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("參考原曲的", selection: $fullMix) {
+                    Text("只有人聲（建議）").tag(false)
+                    Text("整首").tag(true)
+                }
+                .pickerStyle(.segmented)
+                Text(fullMix ? "整首：最像原曲，但原本的樂器（鼓、電吉他）會留下來，風格描述比較沒用。"
+                             : "只有人聲：只拿旋律和歌詞，伴奏完全照風格描述重做。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Toggle("唱歌詞（用這首抓到的歌詞）", isOn: $sing).disabled(lyrics == nil)
             Text(lyrics == nil ? "這首沒有歌詞，會做成純演奏。" : "關掉就做成純演奏（不含人聲）。")
@@ -271,7 +287,7 @@ private struct StyleCoverSheet: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("開始") {
                     StyleCoverWorker.shared.start(library, song, caption: caption.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                  strength: strength, sing: sing && lyrics != nil)
+                                                  strength: strength, sing: sing && lyrics != nil, fullMix: fullMix)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
