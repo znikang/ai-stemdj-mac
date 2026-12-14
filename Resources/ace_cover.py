@@ -7,7 +7,7 @@ caption:  the new style in words ("bossa nova, nylon guitar, soft female vocals"
 strength: how closely it follows the song (1 = melody, chords and structure kept;
           0.2 = loose, mostly the style). It sets two ACE-Step knobs together:
           audio_cover_strength (structure, 0.6..1) and cover_noise_strength (melody
-          retention: how much of the song the generation starts from, 0..0.8). The latter
+          retention: how much of the song the generation starts from, 0..0.5). The latter
           defaults to 0 in ACE-Step = melody not kept at all, which is why covers came out
           as a different song.
 lyrics:   a text file with the words to sing (the song's own lyrics), or "-" for an
@@ -102,7 +102,9 @@ def main():
         instrumental=instrumental,
         vocal_language=language if not instrumental else "unknown",
         audio_cover_strength=0.6 + 0.4 * strength,
-        cover_noise_strength=max(0.0, min(0.8, strength - 0.2)),
+        # turbo has 8 fixed steps (t = 1 … 0.3 or 0.125): starting at t <= 0.3 leaves one
+        # step and the song comes back unchanged, so the top of the range is t = 0.5
+        cover_noise_strength=max(0.0, min(0.5, (strength - 0.2) / 0.8 * 0.5)),
         thinking=False,
         use_cot_metas=False,
         use_cot_caption=False,
