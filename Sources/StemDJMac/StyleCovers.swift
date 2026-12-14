@@ -181,7 +181,7 @@ struct StyleCoverPane: View {
                     if let p = worker.progress[song.id], !s.hasPrefix("失敗") {
                         ProgressView(value: p).frame(width: 120)
                     }
-                    Text(s).font(.caption).foregroundStyle(s.hasPrefix("失敗") ? .red : .secondary).lineLimit(2)
+                    Text(s).font(.caption).foregroundStyle(s.hasPrefix("失敗") ? .red : .secondary).lineLimit(8).textSelection(.enabled)
                     Spacer()
                     if worker.busy && !s.hasPrefix("失敗") { Button("停止") { worker.cancel() }.controlSize(.small) }
                     else if s.hasPrefix("失敗") { Button("關掉") { worker.status[song.id] = nil }.controlSize(.small) }

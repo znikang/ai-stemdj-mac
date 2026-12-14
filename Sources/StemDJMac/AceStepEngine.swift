@@ -57,6 +57,16 @@ enum AceStepEngine {
 
     struct Result { var seconds: Double; var device: String; var seed: Int }
 
+    /// Everything the last run printed.
+    static var logURL: URL { dir.appendingPathComponent("last.log") }
+
+    private final class LastError: @unchecked Sendable {
+        private var value: String?
+        private let lock = NSLock()
+        func set(_ s: String) { lock.lock(); value = s; lock.unlock() }
+        var text: String? { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
     /// Keeps `vocals` (the song's vocals stem) and has ACE-Step's base model add a new band
     /// in the style `caption` with the instruments `tracks` -> `output` (48 kHz stereo WAV).
     static func complete(vocals: URL, output: URL, caption: String, tracks: [String], lyrics: String?, language: String,
@@ -78,11 +88,27 @@ enum AceStepEngine {
         env["HF_HOME"] = dir.appendingPathComponent("hf").path
         env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
         env["TOKENIZERS_PARALLELISM"] = "false"
+        // ACE-Step gives up after 600 s by default; a whole song on the base model can take longer
+        env["ACESTEP_GENERATION_TIMEOUT"] = "7200"
+        // the whole output goes to last.log (to send when something fails); the error shown is
+        // the script's own "S failed: …" line, or the last line that looks like an exception
+        FileManager.default.createFile(atPath: logURL.path, contents: Data())
+        let log = try? FileHandle(forWritingTo: logURL)
+        defer { try? log?.close() }
+        let lastError = LastError()
+        do {
         try await CohereEngine.run(python, [script.path, specURL.path], env: env, cwd: src) { line in
+            log?.write(Data((line + "\n").utf8))
+            if line.hasPrefix("S failed: ") { lastError.set(String(line.dropFirst(10))) }
+            else if line.range(of: #"^[A-Za-z_.]*(Error|Exception)\b.*:"#, options: .regularExpression) != nil { lastError.set(line) }
             if line.hasPrefix("P "), let p = Double(line.dropFirst(2)) { progress(p) }
             else if line.hasPrefix("S loading base model") { status("改風格：載入伴奏模型（第一次要下載約 4.5 GB）…") }
             else if line.hasPrefix("S Decoding") { status("改風格：輸出音訊…") }
             else if line.hasPrefix("S Preparing inputs") { status("改風格：編伴奏中…") }
+        }
+        } catch let e as CohereEngine.Failure {
+            if let m = lastError.text { throw CohereEngine.Failure.step("\(m)（完整紀錄：\(logURL.path)）") }
+            throw e
         }
         let info = (try? Data(contentsOf: URL(fileURLWithPath: output.path + ".json")))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]

@@ -42,6 +42,7 @@ jobs:
           ACESTEP_CHECKPOINTS_DIR: ${{ github.workspace }}/ace/checkpoints
           HF_HOME: ${{ github.workspace }}/ace/hf
           TOKENIZERS_PARALLELISM: "false"
+          ACESTEP_GENERATION_TIMEOUT: "7200"
         run: |
           cat > spec.json <<JSON
           {"src": "$PWD/vocals.wav", "out": "$PWD/out.wav", "caption": "acoustic guitar only, fingerstyle, no drums",
