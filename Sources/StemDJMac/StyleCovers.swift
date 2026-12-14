@@ -230,7 +230,7 @@ private struct StyleCoverSheet: View {
     @Environment(\.dismiss) private var dismiss
     let song: Song
     @AppStorage("coverStyle") private var caption = StyleCoverWorker.presets[0].caption
-    @AppStorage("coverStrength") private var strength = 0.7
+    @AppStorage("coverStrength2") private var strength = 0.7
     @AppStorage("coverSing") private var sing = true
 
     var body: some View {
@@ -254,7 +254,7 @@ private struct StyleCoverSheet: View {
                     Slider(value: $strength, in: 0.2...1.0, step: 0.05)
                     Text("\(Int(strength * 100))%").monospacedDigit().frame(width: 44, alignment: .trailing)
                 }
-                Text("高：旋律、和弦、段落都照原曲；低：比較自由，主要是風格。").font(.caption).foregroundStyle(.secondary)
+                Text("高：旋律、和弦、段落都照原曲（太高會跟原曲很像、風格變化小）；低：比較自由，主要是風格。建議從 70% 開始試。").font(.caption).foregroundStyle(.secondary)
             }
             Toggle("唱歌詞（用這首抓到的歌詞）", isOn: $sing).disabled(lyrics == nil)
             Text(lyrics == nil ? "這首沒有歌詞，會做成純演奏。" : "關掉就做成純演奏（不含人聲）。")
