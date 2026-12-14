@@ -60,6 +60,23 @@ def ensure_models():
                                           "weight_map": {}}))
 
 
+def force_eager(dit):
+    """Every loaded transformer -> eager attention (float32 softmax). On Apple's MPS the
+    SDPA path failed inside transformers' sdpa_attention; eager is what ACE-Step itself
+    falls back to where SDPA is unreliable."""
+    import torch
+    n = 0
+    for name in dir(dit):
+        m = getattr(dit, name, None)
+        if isinstance(m, torch.nn.Module):
+            for sub in m.modules():
+                cfg = getattr(sub, "config", None)
+                if cfg is not None and getattr(cfg, "_attn_implementation", None) not in (None, "eager"):
+                    cfg._attn_implementation = "eager"
+                    n += 1
+    return n
+
+
 def main():
     with open(sys.argv[1], encoding="utf-8") as f:
         spec = json.load(f)
@@ -118,7 +135,13 @@ def main():
     t0 = time.time()
     with tempfile.TemporaryDirectory() as tmp:
         result = generate_music(dit, None, params, config, save_dir=tmp, progress=progress)
-        if not result.success or not result.audios or not result.audios[0].get("path"):
+        failed = not result.success or not result.audios or not result.audios[0].get("path")
+        if failed and "timed out" not in str(result.error):
+            say(f"S retrying with eager attention ({result.error or result.status_message})")
+            say(f"S switched {force_eager(dit)} configs to eager")
+            result = generate_music(dit, None, params, config, save_dir=tmp, progress=progress)
+            failed = not result.success or not result.audios or not result.audios[0].get("path")
+        if failed:
             say(f"S failed: {result.error or result.status_message}")
             sys.exit(3)
         shutil.move(result.audios[0]["path"], out)
