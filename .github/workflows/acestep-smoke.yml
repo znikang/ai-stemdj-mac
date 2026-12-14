@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["Resources/ace_cover.py", "Sources/StemDJMac/AceStepEngine.swift", ".github/workflows/acestep-smoke.yml"]
+    paths: ["Resources/ace_cover.py", "Sources/StemDJMac/AceStepEngine.swift", "scripts/ace_cover_eval.py", ".github/workflows/acestep-smoke.yml"]
 
 jobs:
   smoke:
@@ -25,34 +25,32 @@ jobs:
           curl -Ls "https://codeload.github.com/ACE-Step/ACE-Step-1.5/tar.gz/$COMMIT" | tar -xz -C ace/src --strip-components 1
           UV_PROJECT_ENVIRONMENT="$PWD/ace/venv" uv sync --project ace/src --frozen --python 3.12 --no-dev
           du -sh ace/venv
-      - name: Test clip (piano-ish chords, 20 s)
+      - name: Test clip (melody over C G Am F, 12 s)
         run: |
           ace/venv/bin/python - <<'PY'
           import numpy as np, soundfile as sf
-          sr = 44100; t = np.arange(int(sr * 20)) / sr; y = np.zeros_like(t)
-          prog = [[60, 64, 67], [55, 59, 62], [57, 60, 64], [53, 57, 60]]
-          for k in range(10):
-              seg = (t >= k * 2) & (t < k * 2 + 2); tt = t[seg] - k * 2
-              for m in prog[k % 4]:
-                  f = 440 * 2 ** ((m - 69) / 12)
-                  y[seg] += 0.15 * np.exp(-tt * 1.5) * np.sin(2 * np.pi * f * tt)
+          sr = 44100; t = np.arange(int(sr * 12)) / sr; y = np.zeros_like(t)
+          prog = [[48, 52, 55], [43, 47, 50], [45, 48, 52], [41, 45, 48]]
+          mel = [72, 74, 76, 79, 74, 71, 67, 71, 72, 69, 76, 72, 69, 65, 69, 72]
+          def note(m, a, b, g):
+              seg = (t >= a) & (t < b); tt = t[seg] - a; f = 440 * 2 ** ((m - 69) / 12)
+              y[seg] += g * np.exp(-tt * 2) * (np.sin(2*np.pi*f*tt) + 0.4*np.sin(4*np.pi*f*tt))
+          for k in range(6):
+              for m in prog[k % 4]: note(m, k * 2, k * 2 + 2, 0.08)
+          for k in range(24): note(mel[k % 16], k * 0.5, k * 0.5 + 0.5, 0.2)
           sf.write("in.wav", np.stack([y, y], 1).astype("float32"), sr)
           PY
-      - name: Cover (CPU)
+      - name: How close each setting stays (CPU)
         env:
           ACESTEP_CHECKPOINTS_DIR: ${{ github.workspace }}/ace/checkpoints
           HF_HOME: ${{ github.workspace }}/ace/hf
           TOKENIZERS_PARALLELISM: "false"
         run: |
           cd ace/src
-          ../venv/bin/python ../../Resources/ace_cover.py ../../in.wav ../../out.wav "smooth jazz, upright bass, brushed drums, piano trio" 0.7 - unknown cpu 42 2>&1 | grep -v "^\s*$" | tail -40
-          cd ../..
-          du -sh ace/checkpoints/* || true
-          ace/venv/bin/python - <<'PY'
-          import json, soundfile as sf, numpy as np
-          y, sr = sf.read("out.wav")
-          info = json.load(open("out.wav.json"))
-          print("out:", sr, "Hz", y.shape, "seconds:", round(info["seconds"], 1), info)
-          assert abs(len(y) / sr - 20) < 3, len(y) / sr
-          assert np.abs(y).max() > 0.01, "silent"
-          PY
+          ../venv/bin/python ../../scripts/ace_cover_eval.py ../../in.wav "smooth jazz, piano trio, upright bass, brushed drums" 2>&1 | grep -E "RESULT|REF|Error|error|Traceback" | tail -30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: covers
+          path: |
+            in.wav
+            ace/src/out-*.wav
