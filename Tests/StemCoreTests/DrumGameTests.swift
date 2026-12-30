@@ -37,7 +37,9 @@ final class DrumGameTests: XCTestCase {
     func testMissesAndFinishAreIdempotent() {
         var game = DrumGameSession(chart: chart([DrumNote(time: 1, lane: .kick), DrumNote(time: 2, lane: .snare)]))
         XCTAssertEqual(game.advance(to: 1.15), 1)
+        XCTAssertEqual(game.recentMisses, [0])
         XCTAssertEqual(game.advance(to: 1.16), 0)
+        XCTAssertTrue(game.recentMisses.isEmpty)
         game.finish(); game.finish()
         XCTAssertEqual(game.count(.miss), 2)
         XCTAssertEqual(game.judgedCount, 2)
@@ -80,5 +82,13 @@ final class DrumGameTests: XCTestCase {
         XCTAssertEqual(Set(c.notes.map(\.lane)), Set(DrumLane.allCases))
         XCTAssertEqual(c.source, "beat-grid-practice")
         XCTAssertTrue(zip(c.notes, c.notes.dropFirst()).allSatisfy { $0.time <= $1.time })
+    }
+
+    func testSharedClockCalibrationAndTimestampDelay() {
+        XCTAssertEqual(DrumTiming.chartTime(audioTime: 1.2, offsetMS: 200), 1, accuracy: 1e-9)
+        XCTAssertEqual(DrumTiming.chartTime(audioTime: 0.8, offsetMS: -200), 1, accuracy: 1e-9)
+        XCTAssertEqual(DrumTiming.inputTime(audioTime: 1.2, offsetMS: 100, eventUptime: 9.9, observedUptime: 10), 1, accuracy: 1e-9)
+        XCTAssertEqual(DrumTiming.inputTime(audioTime: 1.2, offsetMS: 100, eventUptime: 11, observedUptime: 10), 1.1, accuracy: 1e-9)
+        XCTAssertEqual(DrumTiming.inputTime(audioTime: 1.2, offsetMS: 100, eventUptime: .nan, observedUptime: 10), 1.1, accuracy: 1e-9)
     }
 }

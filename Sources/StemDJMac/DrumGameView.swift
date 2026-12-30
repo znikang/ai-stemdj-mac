@@ -3,6 +3,60 @@ import AVFoundation
 import StemCore
 import SwiftUI
 
+protocol DrumAudioPlayback: AnyObject {
+    var currentTime: Double { get set }
+    var deviceCurrentTime: Double { get }
+    var duration: Double { get }
+    var isPlaying: Bool { get }
+    func prepareToPlay() -> Bool
+    func play(atTime time: Double) -> Bool
+    func pause()
+    func stop()
+}
+
+extension AVAudioPlayer: DrumAudioPlayback {}
+
+struct DrumFeedback: Identifiable {
+    let id = UUID()
+    let lane: DrumLane
+    let judgement: DrumJudgement?
+    let error: Double?
+    let uptime: Double
+
+    var title: String { judgement?.rawValue.uppercased() ?? "空打" }
+    var detail: String {
+        if let error {
+            if abs(error) < 0.003 { return "正中拍點" }
+            return String(format: "%@ %.0f ms", error < 0 ? "早了" : "晚了", abs(error) * 1000)
+        }
+        return judgement == .miss ? "漏打" : "這條軌道沒有音符"
+    }
+    var color: Color {
+        switch judgement {
+        case .perfect: return .green
+        case .good: return .cyan
+        case .ok: return .yellow
+        case .miss: return .red
+        case nil: return .orange
+        }
+    }
+}
+
+struct DrumFeedbackBanner: View {
+    let event: DrumFeedback
+    var body: some View {
+        VStack(spacing: 3) {
+            Text(event.title).font(.system(size: 42, weight: .black, design: .rounded))
+            Text(event.detail).font(.system(.callout, design: .monospaced, weight: .semibold))
+        }
+        .foregroundStyle(event.color)
+        .padding(.horizontal, 24).padding(.vertical, 10)
+        .background(.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(event.color.opacity(0.8), lineWidth: 2))
+        .shadow(color: event.color.opacity(0.4), radius: 12)
+    }
+}
+
 @MainActor
 final class DrumGameModel: ObservableObject {
     enum Phase { case ready, playing, paused, finished }
@@ -10,25 +64,47 @@ final class DrumGameModel: ObservableObject {
     @Published private(set) var session = DrumGameSession(chart: DrumChart(duration: 0, notes: []))
     @Published private(set) var time = -3.0
     @Published private(set) var feedback = "準備好了嗎？"
-    @Published private(set) var flashes: [DrumLane: Double] = [:]
+    @Published private(set) var laneFeedback: [DrumLane: DrumFeedback] = [:]
+    @Published private(set) var lastFeedback: DrumFeedback?
     @Published var error: String?
     @Published var audioAvailable = false
-    var offsetMS = 0.0
-    private var audio: AVAudioPlayer?
+    var offsetMS = 0.0 {
+        didSet {
+            if phase == .paused { time += (oldValue - offsetMS) / 1000 }
+            else if phase == .ready { time = -3 - offsetMS / 1000 }
+        }
+    }
+    private var audio: (any DrumAudioPlayback)?
+    private let audioFactory: (URL) throws -> any DrumAudioPlayback
+    private let uptime: () -> Double
+    private let automaticTicks: Bool
     private var preview: AVAudioPlayer?
     private var timer: Timer?
     private var scheduledStart = 0.0
     private var audioEndedAt: Double?
     private var chart: DrumChart?
 
+    init(audioFactory: @escaping (URL) throws -> any DrumAudioPlayback = { try AVAudioPlayer(contentsOf: $0) },
+         uptime: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }, automaticTicks: Bool = true) {
+        self.audioFactory = audioFactory
+        self.uptime = uptime
+        self.automaticTicks = automaticTicks
+    }
+
+    var feedbackAge: Double { lastFeedback.map { uptime() - $0.uptime } ?? .infinity }
+    var feedbackColor: Color { phase == .playing ? lastFeedback?.color ?? .cyan : .cyan }
+
+    private func chartTime(_ raw: Double) -> Double { DrumTiming.chartTime(audioTime: raw, offsetMS: offsetMS) }
+
     func configure(chart: DrumChart, source: URL) {
         stop()
         self.chart = chart
         session = DrumGameSession(chart: chart)
-        phase = .ready; feedback = "準備好了嗎？"; error = nil; time = -3
+        phase = .ready; feedback = "準備好了嗎？"; error = nil; time = chartTime(-3)
+        lastFeedback = nil; laneFeedback = [:]
         do {
-            let player = try AVAudioPlayer(contentsOf: source)
-            player.prepareToPlay()
+            let player = try audioFactory(source)
+            guard player.prepareToPlay() else { throw CohereEngine.Failure.step("音訊裝置尚未準備好") }
             // A different-length recording would make the chart misleading.
             guard abs(player.duration - chart.duration) < 0.25 else {
                 throw CohereEngine.Failure.step("歌曲與鼓軌長度不同，請重新分軌後再玩")
@@ -49,10 +125,11 @@ final class DrumGameModel: ObservableObject {
         guard let audio, let chart, !chart.notes.isEmpty else { return }
         stopPreview()
         audio.stop(); audio.currentTime = 0
-        session = DrumGameSession(chart: chart); flashes = [:]; feedback = "跟著音符，準備開始"
+        session = DrumGameSession(chart: chart); laneFeedback = [:]; lastFeedback = nil
+        feedback = "跟著音符，準備開始"
         resumePosition = 0
         audioEndedAt = nil
-        time = -3
+        time = chartTime(-3)
         scheduledStart = audio.deviceCurrentTime + 3
         guard audio.play(atTime: scheduledStart) else { error = "無法開始播放音訊"; return }
         phase = .playing
@@ -61,6 +138,7 @@ final class DrumGameModel: ObservableObject {
 
     private func beginTimer() {
         timer?.invalidate()
+        guard automaticTicks else { return }
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -74,32 +152,47 @@ final class DrumGameModel: ObservableObject {
         return audio.deviceCurrentTime < scheduledStart ? audio.deviceCurrentTime - scheduledStart : audio.currentTime
     }
 
-    private func tick() {
+    func tick() {
         guard phase == .playing, let audio else { return }
         // Preserve the last note's full late-hit window after audio playback
         // stops (AVAudioPlayer resets currentTime to zero at EOF).
         if audio.deviceCurrentTime >= scheduledStart + 0.1 && !audio.isPlaying && audioEndedAt == nil {
             audioEndedAt = audio.deviceCurrentTime
         }
-        time = audioTime
-        let misses = session.advance(to: time - offsetMS / 1000)
-        if misses > 0 { feedback = "Miss" }
-        if audioEndedAt != nil && time >= session.chart.duration + DrumGameSession.hitWindow + max(0, offsetMS / 1000) {
+        let raw = audioTime
+        time = chartTime(raw)
+        session.advance(to: time)
+        publishMisses()
+        if audioEndedAt != nil && raw >= session.chart.duration + DrumGameSession.hitWindow + max(0, offsetMS / 1000) {
             time = session.chart.duration
             session.finish(); phase = .finished; feedback = "演奏完成"
             timer?.invalidate(); timer = nil
         }
     }
 
-    func hit(_ lane: DrumLane) {
+    func hit(_ lane: DrumLane, eventUptime: Double? = nil) {
         guard phase == .playing else { return }
-        let now = audioTime
-        guard now >= 0 else { return }
-        time = now
-        flashes[lane] = ProcessInfo.processInfo.systemUptime
-        if let judgement = session.hit(lane: lane, at: now - offsetMS / 1000) {
-            feedback = judgement.rawValue
-        } else { feedback = "空打" }
+        let raw = audioTime
+        let input = DrumTiming.inputTime(audioTime: raw, offsetMS: offsetMS,
+                                          eventUptime: eventUptime, observedUptime: uptime())
+        guard raw >= 0, input + offsetMS / 1000 >= 0 else { return }
+        time = chartTime(raw)
+        let judgement = session.hit(lane: lane, at: input)
+        publishMisses()
+        publish(DrumFeedback(lane: lane, judgement: judgement, error: session.lastHit?.error, uptime: uptime()), prominent: true)
+    }
+
+    private func publishMisses() {
+        for index in session.recentMisses {
+            let note = session.chart.notes[index]
+            publish(DrumFeedback(lane: note.lane, judgement: .miss, error: nil, uptime: uptime()),
+                    prominent: feedbackAge > 0.55)
+        }
+    }
+
+    private func publish(_ event: DrumFeedback, prominent: Bool) {
+        laneFeedback[event.lane] = event
+        if prominent { lastFeedback = event; feedback = event.title }
     }
 
     func pause() {
@@ -109,10 +202,11 @@ final class DrumGameModel: ObservableObject {
             timer?.invalidate(); timer = nil
             return
         }
-        time = audioTime
-        if time < 0 {
+        let raw = audioTime
+        time = chartTime(raw)
+        if raw < 0 {
             audio.stop(); audio.currentTime = resumePosition
-            if resumePosition > 0 { time = resumePosition }
+            time = chartTime(resumePosition)
         } else { audio.pause() }
         phase = .paused; feedback = "已暫停"
         timer?.invalidate(); timer = nil
@@ -134,7 +228,7 @@ final class DrumGameModel: ObservableObject {
     private var resumePosition = 0.0
     var displayTime: Double {
         if phase == .playing, let audio, audio.deviceCurrentTime < scheduledStart, resumePosition > 0 {
-            return resumePosition
+            return chartTime(resumePosition)
         }
         return time
     }
@@ -177,7 +271,9 @@ struct DrumGameView: View {
             if showComparison { comparison }
             if let result {
                 scoreStrip
-                DrumHighway(session: game.session, time: game.displayTime, travel: travel, flashes: game.flashes)
+                DrumHighway(session: game.session, time: game.displayTime, travel: travel,
+                            events: game.laneFeedback, frameUptime: ProcessInfo.processInfo.systemUptime,
+                            onHit: { game.hit($0) })
                     .overlay { gameOverlay }
                     .frame(minHeight: 210, maxHeight: .infinity)
                 controls
@@ -197,8 +293,9 @@ struct DrumGameView: View {
         .frame(minWidth: 940, idealWidth: 1080, minHeight: 720, idealHeight: 840)
         .background(Color(red: 0.035, green: 0.045, blue: 0.075))
         .preferredColorScheme(.dark)
-        .background(DrumKeyboard(onHit: { if !busy && result != nil { game.hit($0) } },
+        .background(DrumKeyboard(onHit: { lane, stamp in if !busy && result != nil { game.hit(lane, eventUptime: stamp) } },
                                  onToggle: { if !busy && result != nil { game.toggle() } }, onFocusLost: game.pause))
+        .onChange(of: game.phase) { _, phase in if phase == .playing { showComparison = false } }
         .onChange(of: selected) { _, _ in configure() }
         .onChange(of: worker.results[worker.key(song, selected)]?.sourceSHA256) { _, _ in configure() }
         .onChange(of: offsetMS) { _, value in game.offsetMS = value }
@@ -226,6 +323,7 @@ struct DrumGameView: View {
             }
             Spacer()
             Button(showComparison ? "收起模型比較" : "模型比較") { showComparison.toggle() }
+                .disabled(game.phase == .playing)
             Button("關閉") { dismiss() }.keyboardShortcut(.escape, modifiers: [])
         }
     }
@@ -248,8 +346,7 @@ struct DrumGameView: View {
             }
             Text("兩個模型依序使用 CPU 分析，避免同時運算影響耗時比較。")
                 .font(.caption2).foregroundStyle(.secondary)
-            if let a = worker.result(song, .mdx23c), let b = worker.result(song, .larsnet) {
-                let c = DrumComparison(a.notes, b.notes)
+            if let c = worker.comparisons[song.id] {
                 Text(String(format: "共同五類鼓點一致率 %.1f%% · ±50 ms 內配對 %d 組。這是一致程度，並非準確率。", c.agreement * 100, c.matched))
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -303,9 +400,18 @@ struct DrumGameView: View {
             metric("COMBO", "\(game.session.combo)")
             metric("ACCURACY", String(format: "%.1f%%", game.session.accuracy * 100))
             Spacer()
-            Text(game.feedback).font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(.cyan)
+            hitBanner.frame(width: 250, height: 90)
             Text("\(formatTime(max(0, game.displayTime))) / \(formatTime(game.session.chart.duration))")
                 .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var hitBanner: some View {
+        if game.phase == .playing, game.countdown == nil, let event = game.lastFeedback, game.feedbackAge < 0.65 {
+            DrumFeedbackBanner(event: event)
+                .allowsHitTesting(false).id(event.id)
+        } else {
+            Text(game.feedback).font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(game.feedbackColor)
         }
     }
 
@@ -337,6 +443,7 @@ struct DrumGameView: View {
                 Text("A S D F    J K L ;").font(.system(.title2, design: .monospaced)).foregroundStyle(.cyan)
                 Text(game.session.chart.notes.isEmpty ? "沒有偵測到鼓點，請試另一個模型。" : "空白鍵開始／暫停 · 按住按鍵不會連打")
                     .foregroundStyle(.secondary).font(.callout)
+                Text("音符到判定線／按鍵中央時擊打").foregroundStyle(.secondary).font(.callout)
             }
             .padding(22).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         }
@@ -353,12 +460,15 @@ struct DrumGameView: View {
                 Text("下落時間").font(.caption)
                 Slider(value: $travel, in: 1.2...4.0, step: 0.1).frame(width: 100)
                 Text(String(format: "%.1f s", travel)).font(.caption).monospacedDigit()
-                Text("輸入校正").font(.caption)
-                Slider(value: $offsetMS, in: -200...200, step: 5).frame(width: 120)
-                    .disabled(game.phase == .playing || game.phase == .paused)
+                Text("音畫校正").font(.caption)
+                Slider(value: $offsetMS, in: -500...500, step: 5).frame(width: 140)
+                    .disabled(game.phase == .playing)
                 Text(String(format: "%+.0f ms", offsetMS)).font(.caption).monospacedDigit().frame(width: 60)
+                Button("歸零") { offsetMS = 0 }.disabled(game.phase == .playing)
             }
-            Text("按得偏晚可增加校正值；偏早則減少。建議使用有線耳機。帶小圓點的音符代表鼓種由後處理估算。")
+            Text("音符比鼓聲早到判定線 → 增加校正；比鼓聲晚 → 減少。暫停時可調整，畫面與判分一起改。")
+                .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            Text("綠：Perfect · 青：Good · 黃：OK · 紅：漏打 · 橘：空打。帶小圓點的音符為鼓種估算。")
                 .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -375,11 +485,13 @@ struct DrumGameView: View {
 
 private let drumColors: [Color] = [.orange, .pink, .cyan, .teal, .purple, .indigo, .yellow, .green]
 
-private struct DrumHighway: View {
+struct DrumHighway: View {
     let session: DrumGameSession
     let time: Double
     let travel: Double
-    let flashes: [DrumLane: Double]
+    let events: [DrumLane: DrumFeedback]
+    let frameUptime: Double
+    let onHit: (DrumLane) -> Void
 
     var body: some View {
         GeometryReader { geo in
@@ -389,9 +501,20 @@ private struct DrumHighway: View {
                 for lane in DrumLane.allCases {
                     let x = CGFloat(lane.rawValue) * width
                     let color = drumColors[lane.rawValue]
-                    let flash = ProcessInfo.processInfo.systemUptime - (flashes[lane] ?? -.infinity) < 0.12
-                    context.fill(Path(CGRect(x: x + 1, y: 0, width: width - 2, height: size.height)), with: .color(color.opacity(flash ? 0.24 : 0.045)))
-                    context.fill(Path(CGRect(x: x + 1, y: hitY, width: width - 2, height: 3)), with: .color(color))
+                    let event = events[lane]
+                    let age = frameUptime - (event?.uptime ?? -.infinity)
+                    let active = age >= 0 && age < 0.45
+                    let flashColor = active ? (event?.color ?? color) : color
+                    context.fill(Path(CGRect(x: x + 1, y: 0, width: width - 2, height: size.height)), with: .color(flashColor.opacity(active ? 0.24 * (1 - age / 0.45) + 0.05 : 0.045)))
+                    context.fill(Path(CGRect(x: x + 1, y: hitY - 2, width: width - 2, height: 5)), with: .color(flashColor))
+                    if active, let event {
+                        let radius = CGFloat(14 + age * 90)
+                        let ring = CGRect(x: x + width / 2 - radius, y: hitY - radius, width: radius * 2, height: radius * 2)
+                        context.stroke(Path(ellipseIn: ring), with: .color(event.color.opacity(1 - age / 0.45)), lineWidth: 3)
+                        let label = event.judgement.map { $0 == .miss ? "MISS" : "+\($0.points)" } ?? "空打"
+                        context.draw(Text(label).font(.system(size: 16, weight: .black, design: .rounded)).foregroundColor(event.color),
+                                     at: CGPoint(x: x + width / 2, y: hitY - 26 - CGFloat(age * 48)))
+                    }
                 }
                 // The session's expiry cursor resolves old notes; the binary
                 // search keeps rendering bounded by the visible time window.
@@ -407,7 +530,7 @@ private struct DrumHighway: View {
                     if session.results[index] == nil {
                         let y = hitY - CGFloat((note.time - time) / travel) * hitY
                         let x = CGFloat(note.lane.rawValue) * width + 8
-                        let rect = CGRect(x: x, y: y - 6, width: width - 16, height: 12)
+                        let rect = CGRect(x: x, y: y - 8, width: width - 16, height: 16)
                         context.fill(Path(roundedRect: rect, cornerRadius: 4), with: .color(drumColors[note.lane.rawValue]))
                         if note.inferred {
                             context.fill(Path(ellipseIn: CGRect(x: x + 5, y: y - 2, width: 4, height: 4)), with: .color(.white))
@@ -415,16 +538,32 @@ private struct DrumHighway: View {
                     }
                     index += 1
                 }
+                context.draw(Text("判定線").font(.system(size: 10, weight: .bold)).foregroundColor(.white.opacity(0.8)),
+                             at: CGPoint(x: 28, y: hitY + 10))
             }
             HStack(spacing: 0) {
                 ForEach(DrumLane.allCases, id: \.rawValue) { lane in
-                    VStack(spacing: 4) {
-                        Text(lane.key).font(.system(.title3, design: .monospaced, weight: .bold))
-                        Text(lane.label).font(.system(size: 10))
+                    let event = events[lane]
+                    let age = frameUptime - (event?.uptime ?? -.infinity)
+                    let active = age >= 0 && age < 0.22
+                    let color = active ? (event?.color ?? drumColors[lane.rawValue]) : drumColors[lane.rawValue]
+                    Button { onHit(lane) } label: {
+                        VStack(spacing: 3) {
+                            Text(lane.key).font(.system(.title3, design: .monospaced, weight: .black))
+                                .frame(width: 46, height: 25)
+                                .background(color.opacity(active ? 0.45 : 0.12), in: RoundedRectangle(cornerRadius: 5))
+                                .background(.black.opacity(0.95), in: RoundedRectangle(cornerRadius: 5))
+                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(color.opacity(0.8)))
+                            Text(lane.label).font(.system(size: 10))
+                        }
+                        .foregroundStyle(color).frame(width: width, height: 56)
                     }
-                    .foregroundStyle(drumColors[lane.rawValue]).frame(width: width, height: 56)
+                    .buttonStyle(.plain).focusable(false)
+                    .help("按 \(lane.key) 或點擊擊打")
                 }
-            }.position(x: geo.size.width / 2, y: hitY + 34)
+            // The keycap centre is the receptor; align it with the actual
+            // judgement line instead of putting it visibly below that line.
+            }.position(x: geo.size.width / 2, y: hitY + 8)
         }
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.12)))
@@ -435,7 +574,7 @@ private struct DrumHighway: View {
 /// Physical keycodes avoid input-method/layout differences. The monitor is
 /// scoped to this sheet's window and removed as soon as the view disappears.
 private struct DrumKeyboard: NSViewRepresentable {
-    var onHit: (DrumLane) -> Void
+    var onHit: (DrumLane, Double) -> Void
     var onToggle: () -> Void
     var onFocusLost: () -> Void
 
@@ -466,7 +605,7 @@ private struct DrumKeyboard: NSViewRepresentable {
                 guard self.keys[event.keyCode] != nil || event.keyCode == 49 else { return event }
                 guard !event.isARepeat, self.held.insert(event.keyCode).inserted else { return nil }
                 if event.keyCode == 49 { self.parent.onToggle() }
-                else if let lane = self.keys[event.keyCode] { self.parent.onHit(lane) }
+                else if let lane = self.keys[event.keyCode] { self.parent.onHit(lane, event.timestamp) }
                 return nil
             }
             observer = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] note in

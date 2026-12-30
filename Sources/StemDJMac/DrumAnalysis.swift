@@ -16,6 +16,7 @@ final class DrumAnalysisWorker: ObservableObject {
     @Published private(set) var folders: [String: URL] = [:]
     @Published private(set) var progress: [String: Double] = [:]
     @Published private(set) var waiting: [DrumAnalysisEngine] = []
+    @Published private(set) var comparisons: [String: DrumComparison] = [:]
     private var task: Task<Void, Never>?
 
     func key(_ song: Song, _ engine: DrumAnalysisEngine) -> String { song.id + ":" + engine.rawValue }
@@ -40,6 +41,7 @@ final class DrumAnalysisWorker: ObservableObject {
                 waiting.removeAll { $0 == engine }
                 runningEngine = engine
                 let k = key(song, engine)
+                defer { refreshComparison(song) }
                 status[k] = "檢查鼓軌與快取…"
                 do {
                     let output = try await DrumAnalyzer.analyze(directory: directory, engine: engine, cacheOnly: cacheOnly, progress: { [weak self] fraction in
@@ -76,6 +78,16 @@ final class DrumAnalysisWorker: ObservableObject {
     }
 
     func cancel() { task?.cancel() }
+
+    private func refreshComparison(_ song: Song) {
+        // Compute once when analysis changes, not on every gameplay frame.
+        guard let a = result(song, .mdx23c), let b = result(song, .larsnet),
+              a.sourceSHA256 == b.sourceSHA256 else {
+            comparisons[song.id] = nil
+            return
+        }
+        comparisons[song.id] = DrumComparison(a.notes, b.notes)
+    }
 }
 
 enum DrumAnalyzer {

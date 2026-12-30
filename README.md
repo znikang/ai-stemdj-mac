@@ -22,8 +22,17 @@ pauses the game. Playback uses the original recording with its drums audible;
 this version scores keyboard timing and does not synthesize replacement drums.
 Perfect/Good/OK windows are ±45/90/140 ms; late notes are Misses and stray
 hits break the combo and reduce accuracy. Input calibration is saved in Settings:
-increase the offset when inputs arrive late, decrease it when they arrive early.
+increase the offset when notes reach the line before the audible beat; decrease
+it when they arrive after the beat. The ±500 ms correction moves both the
+highway and judgement clock together, and can be adjusted while paused.
+Keyboard judgement uses the event timestamp rather than its UI-processing time.
 The note highway always follows the audio clock, rather than a frame counter.
+Each hit has a large coloured judgement and an early/late millisecond readout:
+green Perfect, cyan Good, yellow OK, red Miss, orange stray. Lane flashes,
+expanding rings and score popups also distinguish hits from misses. Automatic
+misses on other lanes do not immediately overwrite feedback for a pressed key.
+The comparison panel collapses during play; its agreement calculation is cached
+when analysis results change, rather than recalculated on every frame.
 
 The comparison shows actual output-stem previews, detected hit counts and
 separation time (model loading/download excluded). Both engines use CPU and

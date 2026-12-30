@@ -137,6 +137,31 @@ public enum DrumJudgement: String, Codable, CaseIterable {
     }
 }
 
+/// One clock conversion for rendering, expiry and input. Positive calibration
+/// delays the visual judgement line crossing to match later audible playback.
+public enum DrumTiming {
+    public static func chartTime(audioTime: Double, offsetMS: Double) -> Double {
+        audioTime - (offsetMS.isFinite ? offsetMS / 1000 : 0)
+    }
+
+    public static func inputTime(audioTime: Double, offsetMS: Double,
+                                 eventUptime: Double?, observedUptime: Double) -> Double {
+        var delay = 0.0
+        if let eventUptime, eventUptime.isFinite, observedUptime.isFinite,
+           eventUptime >= 0, eventUptime <= observedUptime {
+            delay = observedUptime - eventUptime
+        }
+        return chartTime(audioTime: audioTime - delay, offsetMS: offsetMS)
+    }
+}
+
+public struct DrumHit {
+    public let index: Int
+    public let judgement: DrumJudgement
+    /// Negative = early, positive = late, in seconds of the chart timeline.
+    public let error: Double
+}
+
 /// Uses the caller's audio time, never frame counts or a UI timer. Keyboard and
 /// touch inputs call the same hit(lane:at:) entry point.
 public struct DrumGameSession {
@@ -148,6 +173,8 @@ public struct DrumGameSession {
     public private(set) var maxCombo = 0
     public private(set) var strayHits = 0
     public private(set) var judgedCount = 0
+    public private(set) var lastHit: DrumHit?
+    public private(set) var recentMisses: [Int] = []
     private var expiryCursor = 0
     private var laneIndices: [[Int]]
     private var laneCursors = Array(repeating: 0, count: 8)
@@ -168,10 +195,13 @@ public struct DrumGameSession {
 
     @discardableResult
     public mutating func advance(to time: Double) -> Int {
+        recentMisses = []
         guard time.isFinite else { return 0 }
         var misses = 0
         while expiryCursor < chart.notes.count && chart.notes[expiryCursor].time < time - Self.hitWindow {
-            if results[expiryCursor] == nil { resolve(expiryCursor, .miss); misses += 1 }
+            if results[expiryCursor] == nil {
+                resolve(expiryCursor, .miss); misses += 1; recentMisses.append(expiryCursor)
+            }
             expiryCursor += 1
         }
         return misses
@@ -179,6 +209,7 @@ public struct DrumGameSession {
 
     @discardableResult
     public mutating func hit(lane: DrumLane, at time: Double) -> DrumJudgement? {
+        lastHit = nil
         guard time.isFinite else { return nil }
         advance(to: time)
         let laneID = lane.rawValue
@@ -200,6 +231,7 @@ public struct DrumGameSession {
         }
         guard let index = candidate else { strayHits += 1; combo = 0; return nil }
         let judgement: DrumJudgement = distance <= 0.045 + epsilon ? .perfect : distance <= 0.090 + epsilon ? .good : .ok
+        lastHit = DrumHit(index: index, judgement: judgement, error: time - chart.notes[index].time)
         resolve(index, judgement)
         return judgement
     }
