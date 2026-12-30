@@ -43,6 +43,13 @@ struct Status: View {
     }
 }
 
+private struct StemDisplayRow: Identifiable {
+    let index: Int
+    let track: Track
+    let peaks: [Float]
+    var id: URL { track.file }
+}
+
 private struct DoneView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: PlayerModel
@@ -51,6 +58,12 @@ private struct DoneView: View {
     @State private var tracks: [Track] = []
     @State private var showDrumGame = false
 
+    private var stemRows: [StemDisplayRow] {
+        zip(tracks, peaks.dropLast()).enumerated().map { item in
+            StemDisplayRow(index: item.offset, track: item.element.0, peaks: item.element.1)
+        }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             ScrollView {
@@ -58,8 +71,8 @@ private struct DoneView: View {
                     header
                     transport
                     VStack(spacing: 8) {
-                        ForEach(0..<min(tracks.count, max(0, peaks.count - 1)), id: \.self) { i in
-                            StemRow(index: i, track: tracks[i], peaks: peaks[i])
+                        ForEach(stemRows) { row in
+                            StemRow(index: row.index, track: row.track, peaks: row.peaks)
                         }
                         guitarNote
                     }
@@ -165,7 +178,8 @@ private struct StemRow: View {
     let peaks: [Float]
 
     var body: some View {
-        let audible = player.audible.contains(index)
+        let active = player.matchesTrack(at: index, file: track.file)
+        let audible = active && player.audible.contains(index)
         let color = kStemColors[track.stem].opacity(track.second ? 0.6 : 1)
         HStack(spacing: 10) {
             Circle().fill(color).frame(width: 10, height: 10)
@@ -173,14 +187,15 @@ private struct StemRow: View {
             Waveform(peaks: peaks, color: color.opacity(audible ? 0.9 : 0.25),
                      progress: player.duration > 0 ? player.position / player.duration : 0)
                 .frame(height: 40)
-            Toggle("M", isOn: Binding(get: { player.muted[index] }, set: { player.muted[index] = $0 }))
+            Toggle("M", isOn: Binding(get: { player.isMuted(at: index, file: track.file) }, set: { player.setMuted($0, at: index, file: track.file) }))
                 .toggleStyle(.button).help("靜音")
-            Toggle("S", isOn: Binding(get: { player.solo[index] }, set: { player.solo[index] = $0 }))
+            Toggle("S", isOn: Binding(get: { player.isSolo(at: index, file: track.file) }, set: { player.setSolo($0, at: index, file: track.file) }))
                 .toggleStyle(.button).help("獨奏")
-            Slider(value: Binding(get: { Double(player.volume[index]) }, set: { player.volume[index] = Float($0) }), in: 0...1)
+            Slider(value: Binding(get: { player.volume(at: index, file: track.file) }, set: { player.setVolume($0, at: index, file: track.file) }), in: 0...1)
                 .frame(width: 90)
         }
         .padding(8)
+        .disabled(!active)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
     }
 }

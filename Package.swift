@@ -56,6 +56,7 @@ let package = Package(
         .executableTarget(name: "stemsep", dependencies: ["StemCore"], path: "Sources/stemsep"),
         .testTarget(name: "StemCoreTests", dependencies: ["StemCore"], path: "Tests/StemCoreTests",
                     exclude: ["chord_fixture.json"]),
+        .testTarget(name: "StemDJMacTests", dependencies: ["StemDJMac"], path: "Tests/StemDJMacTests"),
     ],
     cxxLanguageStandard: .cxx17
 )
