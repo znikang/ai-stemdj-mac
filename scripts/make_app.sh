@@ -18,6 +18,7 @@ cp Resources/BTC-LICENSE.txt "$APP/Contents/Resources/BTC-LICENSE.txt"
 cp Resources/cohere_transcribe.py "$APP/Contents/Resources/cohere_transcribe.py"
 # 改風格 (ACE-Step cover) runs through this script in its own Python env.
 cp Resources/ace_cover.py "$APP/Contents/Resources/ace_cover.py"
+cp Resources/drum_analyze.py "$APP/Contents/Resources/drum_analyze.py"
 # App icon: built with Apple's own tools from Resources/AppIcon.png (the
 # committed .icns is the fallback if iconutil isn't there).
 ICONSET=$(mktemp -d)/AppIcon.iconset

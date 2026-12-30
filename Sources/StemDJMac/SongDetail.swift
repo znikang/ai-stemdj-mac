@@ -49,6 +49,7 @@ private struct DoneView: View {
     let song: Song
     @State private var peaks: [[Float]] = []
     @State private var tracks: [Track] = []
+    @State private var showDrumGame = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -76,6 +77,9 @@ private struct DoneView: View {
         .onAppear(perform: open)
         .onChange(of: song.id) { _, _ in open() }
         .onChange(of: song.guitars) { _, _ in open() }  // the guitar split just finished
+        .sheet(isPresented: $showDrumGame, onDismiss: open) {
+            DrumGameView(song: song, directory: library.dir(song))
+        }
     }
 
     /// Where the guitar split stands (it runs in the background).
@@ -106,7 +110,17 @@ private struct DoneView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(song.title).font(.title2.bold()).lineLimit(1)
+            HStack {
+                Text(song.title).font(.title2.bold()).lineLimit(1)
+                Spacer()
+                Button {
+                    player.close()
+                    showDrumGame = true
+                } label: {
+                    Label("打鼓遊戲", systemImage: "gamecontroller.fill")
+                }
+                .buttonStyle(.borderedProminent)
+            }
             Text((song.bpm.map { String(format: "%.1f BPM · ", $0) } ?? "")
                  + "長度 \(formatTime(song.duration)) · 分軌花了 \(formatTime(song.separationSeconds))"
                  + (song.separationSeconds > 0 ? String(format: "（%.1f 倍即時）", song.duration / song.separationSeconds) : ""))
