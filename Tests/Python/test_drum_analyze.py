@@ -5,6 +5,7 @@ import unittest
 import io
 import hashlib
 import tempfile
+import json
 from unittest.mock import patch
 import numpy as np
 
@@ -15,6 +16,85 @@ spec.loader.exec_module(drums)
 
 
 class DrumAnalysisTests(unittest.TestCase):
+    def test_cleanup_confirms_source_audio_and_only_removes_weak_cymbal_bleed(self):
+        x = self.pulse()
+        def note(t, lane, strength):
+            return dict(time=t, lane=lane, velocity=1, inferred=False, _strength=strength, _stem="test")
+        notes = [note(0.1, 0, 1), note(0.5, 2, 1), note(0.501, 7, 0.5),
+                 note(0.502, 0, 0.1), note(1.5, 6, 1), note(1.501, 7, 0.7)]
+        result = drums.prune_notes(notes, x)
+        self.assertNotIn(notes[0], result)  # no sound in the reference
+        self.assertNotIn(notes[2], result)  # weak cymbal bleed
+        for index in (1, 3, 4, 5):
+            self.assertIn(notes[index], result)  # real simultaneous families stay
+
+    def test_ringing_decay_does_not_create_repeated_strikes(self):
+        sr = drums.SR
+        t = np.arange(sr * 3) / sr
+        rng = np.random.default_rng(73)
+        elapsed = np.maximum(0, t - 0.5)
+        envelope = (t >= 0.5) * np.exp(-elapsed * 5) * (1 + 0.12 * np.sin(2 * np.pi * 14 * elapsed))
+        x = (rng.uniform(-1, 1, len(t)) * envelope).astype(np.float32)
+        events = drums.detect_onsets(x)
+        self.assertEqual(len(events), 1)
+        self.assertLess(abs(events[0][0] - 0.5), 0.008)
+
+    def test_quiet_background_does_not_fill_intro_with_notes(self):
+        sr = drums.SR
+        rng = np.random.default_rng(9)
+        x = rng.uniform(-0.01, 0.01, sr * 4).astype(np.float32)
+        x[:int(sr * 0.2)] = 0
+        start = int(2.5 * sr)
+        n = int(0.1 * sr)
+        x[start:start + n] += rng.uniform(-0.8, 0.8, n) * np.exp(-np.arange(n) / (sr * 0.015))
+        events = drums.detect_onsets(x)
+        self.assertEqual(len(events), 1)
+        self.assertLess(abs(events[0][0] - 2.5), 0.008)
+
+    def test_clear_quiet_strike_is_not_blanket_removed(self):
+        x = self.pulse()
+        x[drums.SR:drums.SR * 2] *= 0.08
+        events = drums.detect_onsets(x)
+        self.assertEqual(len(events), 3)
+        self.assertLess(abs(events[1][0] - 1.5), 0.008)
+
+    @unittest.skipUnless(importlib.util.find_spec("soundfile"), "needs soundfile for cache integration")
+    def test_reuse_existing_stems_without_loading_model(self):
+        import soundfile as sf
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "drums.wav"
+            sf.write(source, self.pulse(), drums.SR, subtype="FLOAT")
+            old = root / "old"
+            old.mkdir()
+            names = ["kick", "snare", "toms", "hh", "ride", "crash"]
+            for name in names:
+                (old / (name + ".wav")).write_bytes(source.read_bytes())
+            manifest = dict(version=1, engine="mdx23c", revision=drums.MDX_REVISION,
+                            sourceSHA256=drums.sha256(source), seconds=123.4,
+                            stems=[dict(name=n, file=n + ".wav", noteCount=0) for n in names])
+            (old / "result.json").write_text(json.dumps(manifest))
+            out = root / "new"
+            settings = dict(engine="mdx23c", input=str(source), output=str(out), home=str(root / "models"),
+                            sourceSHA256=manifest["sourceSHA256"], reuseDirectory=str(old))
+            with patch.object(drums, "run_mdx", side_effect=AssertionError("model must not run")):
+                drums.analyse(settings)
+            result = json.loads((out / "result.json").read_text())
+            self.assertEqual(result["version"], 2)
+            self.assertTrue(result["reusedStems"])
+            self.assertEqual(result["seconds"], 123.4)
+            self.assertEqual(len(result["stems"]), 6)
+            self.assertGreater(len(result["notes"]), 0)
+            self.assertTrue((old / "result.json").exists())
+            # Refuse a mismatched reference rather than running a model or
+            # silently attaching another song's stems to this chart.
+            manifest["sourceSHA256"] = "wrong-song"
+            (old / "result.json").write_text(json.dumps(manifest))
+            settings["output"] = str(root / "bad")
+            with self.assertRaisesRegex(RuntimeError, "不能沿用"):
+                drums.analyse(settings)
+            self.assertFalse((root / "bad").exists())
+
     def test_mirror_download_is_verified_and_atomic(self):
         payload = b"test checkpoint bytes, not music"
         expected = hashlib.sha256(payload).hexdigest()

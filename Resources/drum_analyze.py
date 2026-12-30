@@ -18,10 +18,11 @@ import tempfile
 import time
 import urllib.request
 import zipfile
+from collections import Counter
 
 MDX_REVISION = "1afae58e3c64ba86c3ec20c44826a142fc889e8f"
 LARS_REVISION = "17d631fd18e77ee2f1d23ee7b3fc0fb46ae629e2"
-PIPELINE_VERSION = 1
+PIPELINE_VERSION = 2
 SR = 44100
 MDX_MIRROR = ("https://huggingface.co/Politrees/UVR_resources/resolve/"
               "83719e1e624d07842f914d856722af6f463e88cb/models/MDX23C/"
@@ -174,9 +175,9 @@ def run_lars(audio, home):
 
 
 def detect_onsets(audio, sr=SR):
-    """Shared spectral-flux detector. Returns seconds and relative velocity.
-    Centered STFT timestamps and onset backtracking avoid adding a frame's
-    latency to every chart. The detector makes no ground-truth accuracy claim.
+    """Spectral candidates confirmed by a real energy attack, not tail shimmer.
+    Refine times against a millisecond RMS envelope rather than backtracking
+    through the look-ahead of a centered STFT. No ground-truth accuracy claim.
     """
     import numpy as np
     from scipy.ndimage import median_filter
@@ -215,23 +216,82 @@ def detect_onsets(audio, sr=SR):
     max_level = float(level.max())
     events = []
     for p in peaks:
-        if level[p] < max_level * 0.025:
+        before = float(np.median(level[max(0, p - 8):max(1, p - 3)]))
+        peak_level = float(level[p:min(len(level), p + 7)].max())
+        # Spectral fluctuations on a ringing cymbal or sustained leakage are
+        # not new strikes. A playable chart favours clear attacks; very quiet
+        # ghost notes may be lost and must be checked against a reference.
+        if peak_level < max_level * 0.045 or peak_level < max(before * 1.45, 1e-6):
             continue
-        # Find the beginning of this attack within 35 ms of its novelty peak.
-        onset = int(p)
-        floor = max(0, p - int(0.035 * sr / hop))
-        while onset > floor and flux[onset - 1] > flux[p] * 0.12:
-            onset -= 1
-        t = max(0.0, onset * hop / sr)
+        start = max(0, p * hop - int(0.040 * sr))
+        end = min(len(x), p * hop + int(0.040 * sr))
+        step = max(1, int(sr * 0.001))
+        count = (end - start) // step
+        if count < 4:
+            continue
+        segment = x[start:start + count * step].reshape(count, step, x.shape[1])
+        energy = np.sqrt(np.mean(segment * segment, axis=(1, 2)))
+        energy = np.convolve(energy, np.ones(3) / 3, mode="same")
+        baseline = float(np.median(energy[:min(10, count)]))
+        threshold = baseline + 0.22 * max(0.0, float(energy.max()) - baseline)
+        candidates = np.flatnonzero(energy >= max(threshold, 1e-6))
+        onset = next((int(i) for i in candidates if i + 2 < count and
+                      np.count_nonzero(energy[i:i + 3] >= threshold) >= 2), None)
+        if onset is None:
+            continue
+        t = (start + onset * step) / sr
         if t >= len(x) / sr:
             continue
-        velocity = float(min(1.0, level[p] / max_level))
+        velocity = float(min(1.0, peak_level / max_level))
         if events and t - events[-1][0] < 0.055:
             if velocity > events[-1][1]:
                 events[-1] = (t, velocity)
         else:
             events.append((t, velocity))
     return events
+
+
+def prune_notes(notes, reference, sr=SR):
+    """Conservative game-chart cleanup, with explicit tradeoffs for soft hits.
+    Confirm audibility in the original drum mixture. Suppress a much weaker
+    cymbal prediction near the same attack, while retaining similarly strong
+    simultaneous cymbals and never merging kick/snare/tom combinations.
+    """
+    import numpy as np
+    if not notes:
+        return []
+    hop = max(1, int(sr * 0.005))
+    x = np.asarray(reference, dtype=np.float32)
+    if x.ndim == 1:
+        x = x[:, None]
+    count = len(x) // hop
+    if count == 0:
+        return []
+    energy = np.sqrt(np.mean(x[:count * hop].reshape(count, hop, x.shape[1]) ** 2, axis=(1, 2)))
+    scale = max(float(np.percentile(energy, 99)), float(energy.max()) * 0.25)
+    floor = max(1e-5, scale * 0.12)
+    audible = []
+    for note in notes:
+        a = max(0, int((note["time"] - 0.010) * sr / hop))
+        b = min(count, int((note["time"] + 0.035) * sr / hop) + 1)
+        if b > a and float(energy[a:b].max()) >= floor:
+            audible.append(note)
+    cymbals = sorted((i for i, n in enumerate(audible) if n["lane"] in (2, 3, 6, 7)),
+                     key=lambda i: audible[i]["time"])
+    removed = set()
+    start = 0
+    while start < len(cymbals):
+        end = start + 1
+        first = audible[cymbals[start]]["time"]
+        while end < len(cymbals) and audible[cymbals[end]]["time"] - first <= 0.020:
+            end += 1
+        group = cymbals[start:end]
+        strongest = max(audible[i]["_strength"] for i in group)
+        for i in group:
+            if audible[i]["_strength"] < strongest * 0.60:
+                removed.add(i)
+        start = end
+    return [n for i, n in enumerate(audible) if i not in removed]
 
 
 def classify(stem, audio, t, sr=SR):
@@ -271,7 +331,6 @@ def analyse(spec):
     import numpy as np
     import soundfile as sf
     from scipy.signal import resample_poly
-    import torch
     source, target = Path(spec["input"]), Path(spec["output"])
     home = Path(spec["home"])
     engine = spec["engine"]
@@ -290,42 +349,91 @@ def analyse(spec):
     if sr != SR:
         divisor = math.gcd(sr, SR)
         audio = resample_poly(audio, SR // divisor, sr // divisor).astype(np.float32)
-    torch.set_num_threads(max(1, min(8, os.cpu_count() or 1)))
-    stems, seconds = run_mdx(audio, home) if engine == "mdx23c" else run_lars(audio, home)
     expected = {"kick", "snare", "toms", "hh", "ride", "crash"} if engine == "mdx23c" else {"kick", "snare", "toms", "hihat", "cymbals"}
-    if set(stems) != expected:
-        raise RuntimeError("模型輸出鼓種不符：" + str(sorted(stems)))
+    reuse = Path(spec["reuseDirectory"]) if spec.get("reuseDirectory") else None
+    old_files = {}
+    if reuse is not None:
+        previous = json.loads((reuse / "result.json").read_text())
+        revision = MDX_REVISION if engine == "mdx23c" else LARS_REVISION
+        if (previous.get("engine") != engine or previous.get("revision") != revision or
+                previous.get("sourceSHA256") != actual_hash):
+            raise RuntimeError("舊分軌與目前歌曲／模型不符，不能沿用")
+        for stem in previous["stems"]:
+            name = stem["name"]
+            if name not in expected or stem["file"] != name + ".wav":
+                raise RuntimeError("舊分軌檔名不符")
+            old_files[name] = reuse / stem["file"]
+        if set(old_files) != expected:
+            raise RuntimeError("舊分軌不完整")
+        seconds = float(previous["seconds"])
+        say("沿用已有分軌，重新偵測清晰鼓點；不重跑模型…")
+
+        def cached_items():
+            for name, file in old_files.items():
+                samples, rate = sf.read(file, dtype="float32", always_2d=True)
+                if rate != SR:
+                    raise RuntimeError("舊分軌取樣率不符")
+                yield name, samples
+        items = cached_items()
+    else:
+        import torch
+        torch.set_num_threads(max(1, min(8, os.cpu_count() or 1)))
+        stems, seconds = run_mdx(audio, home) if engine == "mdx23c" else run_lars(audio, home)
+        if set(stems) != expected:
+            raise RuntimeError("模型輸出鼓種不符：" + str(sorted(stems)))
+        items = stems.items()
     target.parent.mkdir(parents=True, exist_ok=True)
     # A cancelled/failed process must not publish a partial result as a cache hit.
     work = Path(tempfile.mkdtemp(prefix=".drum-part-", dir=target.parent))
     try:
         notes, stem_info = [], []
-        for stem, samples in stems.items():
+        onset_start = time.perf_counter()
+        for stem, samples in items:
             say("偵測鼓點：" + stem)
             if samples.shape != audio.shape or not np.isfinite(samples).all():
                 raise RuntimeError("模型輸出長度或數值無效：" + stem)
             file = stem + ".wav"
-            sf.write(work / file, samples, SR, subtype="FLOAT")
+            if stem in old_files:
+                try:
+                    os.link(old_files[stem], work / file)
+                except OSError:
+                    shutil.copy2(old_files[stem], work / file)
+            else:
+                sf.write(work / file, samples, SR, subtype="FLOAT")
             events = detect_onsets(samples)
             for t, velocity in events:
                 lane, inferred = classify(stem, samples, t)
-                notes.append(dict(time=t, lane=lane, velocity=velocity, inferred=inferred))
+                attack = samples[int(t * SR):min(len(samples), int((t + 0.030) * SR))]
+                strength = float(np.sqrt(np.mean(attack * attack))) if len(attack) else 0
+                notes.append(dict(time=t, lane=lane, velocity=velocity, inferred=inferred,
+                                  _strength=strength, _stem=stem))
             stem_info.append(dict(name=stem, file=file, noteCount=len(events)))
+        notes = prune_notes(notes, audio)
+        counts = Counter(n["_stem"] for n in notes)
+        for stem in stem_info:
+            stem["noteCount"] = counts[stem["name"]]
+        for note in notes:
+            note.pop("_strength")
+            note.pop("_stem")
         notes.sort(key=lambda n: (n["time"], n["lane"]))
-        warnings = ["鼓點由共用起音偵測器估算，可能漏判或重複。",
+        warnings = ["清晰起音偵測 v2：確認能量起音、過濾弱背景與弱鈸串音；很輕的 ghost notes 或弱同時鈸擊可能漏掉。",
                     "開閉 Hi-hat、高低 Tom 為後處理估算，並非模型直接辨識。"]
         if engine == "larsnet":
             warnings.append("LarsNet 的 Crash／Ride 共用 cymbals 音軌；遊戲軌道以啟發式分配。")
         result = dict(version=PIPELINE_VERSION, engine=engine,
                       revision=MDX_REVISION if engine == "mdx23c" else LARS_REVISION,
                       sourceSHA256=actual_hash, device="cpu", seconds=seconds,
+                      onsetSeconds=time.perf_counter() - onset_start, reusedStems=reuse is not None,
                       duration=len(audio) / SR, notes=notes, stems=stem_info, warnings=warnings)
         (work / "result.json").write_text(json.dumps(result, ensure_ascii=False, allow_nan=False))
         # Keep model identities for later A/B listening and provenance.
-        weight_root = home / ("larsnet" if engine == "larsnet" else "mdx23c")
-        (work / "weights.json").write_text(json.dumps({"engine": engine, "revision": result["revision"],
-            "files": {str(p.relative_to(home)): sha256(p) for p in weight_root.rglob("*")
-                      if p.suffix in (".pth", ".ckpt") and p.is_file()}}))
+        if reuse is not None and (reuse / "weights.json").is_file():
+            shutil.copy2(reuse / "weights.json", work / "weights.json")
+        else:
+            weight_root = home / ("larsnet" if engine == "larsnet" else "mdx23c")
+            (work / "weights.json").write_text(json.dumps({"engine": engine, "revision": result["revision"],
+                "files": {str(p.relative_to(home)): sha256(p) for p in weight_root.rglob("*")
+                          if p.suffix in (".pth", ".ckpt") and p.is_file()}}))
         os.replace(work, target)
     finally:
         if work.exists():

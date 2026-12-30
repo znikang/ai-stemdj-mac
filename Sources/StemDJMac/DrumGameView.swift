@@ -356,6 +356,7 @@ struct DrumGameView: View {
 
     private func engineCard(_ engine: DrumAnalysisEngine) -> some View {
         let r = worker.result(song, engine)
+        let analyzeLabel = r.map { $0.version < 2 ? "更新鼓點（沿用分軌）" : "讀取／檢查快取" } ?? "分析此模型"
         return VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text(engine.label).font(.headline)
@@ -366,6 +367,13 @@ struct DrumGameView: View {
             if let r {
                 Text(String(format: "%d 個鼓點 · 分離 %.1f 秒 · %@", r.notes.count, r.seconds, r.device.uppercased()))
                     .font(.caption).monospacedDigit()
+                if let seconds = r.onsetSeconds {
+                    Text(String(format: "清晰鼓點 v%d · 鼓點整理 %.1f 秒", r.version, seconds))
+                        .font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    Text("舊版譜面，更新鼓點即可沿用分軌，不必重跑模型。")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
                 HStack(spacing: 5) {
                     ForEach(r.stems, id: \.name) { stem in
                         Button(stem.name) {
@@ -387,7 +395,7 @@ struct DrumGameView: View {
             if let fraction = worker.progress[worker.key(song, engine)] {
                 ProgressView(value: fraction).tint(.cyan)
             }
-            Button(r == nil ? "分析此模型" : "讀取／檢查快取") { analyze([engine]) }
+            Button(analyzeLabel) { analyze([engine]) }
                 .disabled(busy || game.phase == .playing)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)

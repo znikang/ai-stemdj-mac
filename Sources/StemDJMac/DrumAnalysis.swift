@@ -59,7 +59,8 @@ final class DrumAnalysisWorker: ObservableObject {
                     }
                     results[k] = output.result
                     folders[k] = output.folder
-                    status[k] = "完成 · \(output.cached ? "使用快取" : "新分析")"
+                    status[k] = output.result.reusedStems == true && !output.cached
+                        ? "完成 · 已更新鼓點（沿用分軌）" : "完成 · \(output.cached ? "使用快取" : "新分析")"
                     progress[k] = nil
                 } catch is DrumAnalyzer.CacheMiss {
                     results[k] = nil; folders[k] = nil; status[k] = "尚未分析"
@@ -82,7 +83,7 @@ final class DrumAnalysisWorker: ObservableObject {
     private func refreshComparison(_ song: Song) {
         // Compute once when analysis changes, not on every gameplay frame.
         guard let a = result(song, .mdx23c), let b = result(song, .larsnet),
-              a.sourceSHA256 == b.sourceSHA256 else {
+              a.sourceSHA256 == b.sourceSHA256, a.version == b.version else {
             comparisons[song.id] = nil
             return
         }
@@ -93,7 +94,7 @@ final class DrumAnalysisWorker: ObservableObject {
 enum DrumAnalyzer {
     static let mdxRevision = "1afae58e3c64ba86c3ec20c44826a142fc889e8f"
     static let larsRevision = "17d631fd18e77ee2f1d23ee7b3fc0fb46ae629e2"
-    static let pipeline = "1"
+    static let pipeline = "2"
     static var home: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("StemDJ/drum-models", isDirectory: true)
@@ -127,16 +128,29 @@ enum DrumAnalyzer {
            valid(result, engine: engine, revision: revision, hash: hash, folder: folder) {
             return Output(result: result, folder: folder, cached: true)
         }
-        if cacheOnly { throw CacheMiss() }
+        // Refresh onset detection from v1 audio without rerunning either
+        // separator. Preserve the old chart for later comparison/recovery.
+        let legacyFolder = directory.appendingPathComponent("drum-game/\(engine.rawValue)-v1-\(revision.prefix(8))-\(hash)")
+        let legacy = (try? Data(contentsOf: legacyFolder.appendingPathComponent("result.json")))
+            .flatMap { try? JSONDecoder().decode(DrumAnalysisResult.self, from: $0) }
+        let reusable = legacy.map { valid($0, engine: engine, revision: revision, hash: hash, folder: legacyFolder, version: 1) } ?? false
+        if cacheOnly && !reusable { throw CacheMiss() }
+        if cacheOnly && !FileManager.default.isExecutableFile(atPath: python.path), let legacy, reusable {
+            return Output(result: legacy, folder: legacyFolder, cached: true)
+        }
         // An invalid/incomplete cache is not a successful analysis.
         if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
         guard let script else { throw CohereEngine.Failure.step("找不到 drum_analyze.py") }
-        try await prepare(status: status)
+        if !reusable || !FileManager.default.isExecutableFile(atPath: python.path) {
+            try await prepare(status: status)
+        }
         let spec = home.appendingPathComponent("job-\(UUID().uuidString).json")
-        let log = directory.appendingPathComponent("drum-game/\(engine.rawValue)-last.log")
+        let log = directory.appendingPathComponent("drum-game/\(engine.rawValue)\(reusable ? "-onsets" : "")-last.log")
         try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONSerialization.data(withJSONObject: ["engine": engine.rawValue, "input": source.path,
-            "output": folder.path, "home": home.path, "sourceSHA256": hash]).write(to: spec, options: .atomic)
+        var settings: [String: Any] = ["engine": engine.rawValue, "input": source.path,
+            "output": folder.path, "home": home.path, "sourceSHA256": hash]
+        if reusable { settings["reuseDirectory"] = legacyFolder.path }
+        try JSONSerialization.data(withJSONObject: settings).write(to: spec, options: .atomic)
         defer { try? FileManager.default.removeItem(at: spec) }
         do {
             try await DrumProcess.run(python, ["-u", script.path, spec.path], log: log,
@@ -171,10 +185,10 @@ enum DrumAnalyzer {
         return min(1, max(0, value))
     }
 
-    private static func valid(_ result: DrumAnalysisResult, engine: DrumAnalysisEngine,
-                              revision: String, hash: String, folder: URL) -> Bool {
+    static func valid(_ result: DrumAnalysisResult, engine: DrumAnalysisEngine,
+                              revision: String, hash: String, folder: URL, version: Int = 2) -> Bool {
         let names: Set<String> = engine == .mdx23c ? ["kick", "snare", "toms", "hh", "ride", "crash"] : ["kick", "snare", "toms", "hihat", "cymbals"]
-        return result.version == 1 && result.engine == engine && result.revision == revision && result.sourceSHA256 == hash
+        return result.version == version && result.engine == engine && result.revision == revision && result.sourceSHA256 == hash
             && result.duration.isFinite && result.duration > 0 && result.seconds.isFinite && result.seconds >= 0
             && Set(result.stems.map(\.name)) == names && result.stems.count == names.count
             && result.stems.allSatisfy { $0.file == $0.name + ".wav" && FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.file).path) }

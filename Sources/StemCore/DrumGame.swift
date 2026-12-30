@@ -90,6 +90,8 @@ public struct DrumAnalysisResult: Codable {
     public let sourceSHA256: String
     public let device: String
     public let seconds: Double
+    public let onsetSeconds: Double?
+    public let reusedStems: Bool?
     public let duration: Double
     public let notes: [DrumNote]
     public let stems: [DrumStemResult]
