@@ -246,6 +246,8 @@ struct DrumGameView: View {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(DrumAnalysisEngine.allCases) { engine in engineCard(engine) }
             }
+            Text("兩個模型依序使用 CPU 分析，避免同時運算影響耗時比較。")
+                .font(.caption2).foregroundStyle(.secondary)
             if let a = worker.result(song, .mdx23c), let b = worker.result(song, .larsnet) {
                 let c = DrumComparison(a.notes, b.notes)
                 Text(String(format: "共同五類鼓點一致率 %.1f%% · ±50 ms 內配對 %d 組。這是一致程度，並非準確率。", c.agreement * 100, c.matched))
@@ -285,6 +287,9 @@ struct DrumGameView: View {
             }
             Text(worker.status[worker.key(song, engine)] ?? "尚未分析")
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
+            if let fraction = worker.progress[worker.key(song, engine)] {
+                ProgressView(value: fraction).tint(.cyan)
+            }
             Button(r == nil ? "分析此模型" : "讀取／檢查快取") { analyze([engine]) }
                 .disabled(busy || game.phase == .playing)
         }

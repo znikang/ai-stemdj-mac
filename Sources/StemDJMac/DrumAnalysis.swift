@@ -14,6 +14,8 @@ final class DrumAnalysisWorker: ObservableObject {
     @Published private(set) var status: [String: String] = [:]
     @Published private(set) var results: [String: DrumAnalysisResult] = [:]
     @Published private(set) var folders: [String: URL] = [:]
+    @Published private(set) var progress: [String: Double] = [:]
+    @Published private(set) var waiting: [DrumAnalysisEngine] = []
     private var task: Task<Void, Never>?
 
     func key(_ song: Song, _ engine: DrumAnalysisEngine) -> String { song.id + ":" + engine.rawValue }
@@ -23,15 +25,26 @@ final class DrumAnalysisWorker: ObservableObject {
     func analyze(_ song: Song, directory: URL, engines: [DrumAnalysisEngine], cacheOnly: Bool = false) {
         guard runningSong == nil else { return }
         runningSong = song.id
+        waiting = cacheOnly ? [] : engines
+        for engine in waiting {
+            status[key(song, engine)] = "等待前一個模型完成"
+            progress[key(song, engine)] = nil
+        }
         task = Task { [self] in
-            defer { runningSong = nil; runningEngine = nil; task = nil }
+            defer {
+                for engine in waiting { status[key(song, engine)] = "已停止，尚未執行" }
+                waiting = []; runningSong = nil; runningEngine = nil; task = nil
+            }
             for engine in engines {
                 if Task.isCancelled { break }
+                waiting.removeAll { $0 == engine }
                 runningEngine = engine
                 let k = key(song, engine)
                 status[k] = "檢查鼓軌與快取…"
                 do {
-                    let output = try await DrumAnalyzer.analyze(directory: directory, engine: engine, cacheOnly: cacheOnly) { [weak self] text in
+                    let output = try await DrumAnalyzer.analyze(directory: directory, engine: engine, cacheOnly: cacheOnly, progress: { [weak self] fraction in
+                        Task { @MainActor in self?.progress[k] = fraction }
+                    }) { [weak self] text in
                         Task { @MainActor in self?.status[k] = text }
                     }
                     try Task.checkCancellation()
@@ -45,12 +58,15 @@ final class DrumAnalysisWorker: ObservableObject {
                     results[k] = output.result
                     folders[k] = output.folder
                     status[k] = "完成 · \(output.cached ? "使用快取" : "新分析")"
+                    progress[k] = nil
                 } catch is DrumAnalyzer.CacheMiss {
                     results[k] = nil; folders[k] = nil; status[k] = "尚未分析"
                 } catch is CancellationError {
+                    progress[k] = nil
                     status[k] = "已停止，可重新分析"
                     break
                 } catch {
+                    progress[k] = nil
                     if cacheOnly { results[k] = nil; folders[k] = nil }
                     status[k] = "失敗：\(error.localizedDescription)"
                     // One failed model does not discard the other model's result.
@@ -81,6 +97,7 @@ enum DrumAnalyzer {
     struct CacheMiss: Error {}
 
     static func analyze(directory: URL, engine: DrumAnalysisEngine, cacheOnly: Bool = false,
+                        progress: @escaping @Sendable (Double) -> Void = { _ in },
                         status: @escaping @Sendable (String) -> Void) async throws -> Output {
         let source = directory.appendingPathComponent("drums.wav")
         let hash = try await Task.detached(priority: .utility) {
@@ -113,7 +130,8 @@ enum DrumAnalyzer {
             try await DrumProcess.run(python, ["-u", script.path, spec.path], log: log,
                                       env: ["PYTHONUNBUFFERED": "1"]) { line in
                 if line.hasPrefix("S ") { status(String(line.dropFirst(2))) }
-                else if line.hasPrefix("P "), let p = Double(line.dropFirst(2)) {
+                else if let p = separationProgress(line) {
+                    progress(p)
                     status("\(engine.label)：分離中 \(Int(p * 100))%")
                 }
             }
@@ -124,6 +142,21 @@ enum DrumAnalyzer {
             throw CohereEngine.Failure.step("模型結果不完整，請重新分析")
         }
         return Output(result: result, folder: folder, cached: false)
+    }
+
+    /// Accept both the structured Python protocol and the pinned MDX tqdm
+    /// output, which arrives as carriage-return-delimited stderr lines.
+    static func separationProgress(_ line: String) -> Double? {
+        let value: Double?
+        if line.hasPrefix("P ") {
+            value = Double(line.dropFirst(2).trimmingCharacters(in: .whitespaces))
+        } else if line.hasPrefix("Separating:"), let end = line.firstIndex(of: "%"),
+                  let token = line[..<end].split(whereSeparator: { $0.isWhitespace }).last,
+                  let percent = Double(token) {
+            value = percent / 100
+        } else { return nil }
+        guard let value, value.isFinite else { return nil }
+        return min(1, max(0, value))
     }
 
     private static func valid(_ result: DrumAnalysisResult, engine: DrumAnalysisEngine,
@@ -207,7 +240,11 @@ enum DrumProcess {
                             tail.append(text); if tail.count > 8 { tail.removeFirst() }
                             line?(text)
                         }
-                        while let data = try pipe.fileHandleForReading.read(upToCount: 8192), !data.isEmpty {
+                        // Return as soon as bytes arrive; filling a fixed-size
+                        // read can conceal progress until much later.
+                        while true {
+                            let data = pipe.fileHandleForReading.availableData
+                            if data.isEmpty { break }
                             try file?.write(contentsOf: data)
                             pending.append(data)
                             while let index = pending.firstIndex(where: { $0 == 10 || $0 == 13 }) {
