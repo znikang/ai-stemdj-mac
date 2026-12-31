@@ -121,15 +121,30 @@ final class DrumGameModel: ObservableObject {
         }
     }
 
-    func start() {
+    var firstNoteTime: Double? { chart?.notes.first?.time }
+    var canSkipIntro: Bool { (firstNoteTime ?? 0) > 5 && (phase == .ready || phase == .finished) }
+    var waitingForFirstNote: Double? {
+        guard phase == .playing, countdown == nil, let firstNoteTime,
+              firstNoteTime > displayTime else { return nil }
+        return firstNoteTime - displayTime
+    }
+
+    func start() { start(at: 0) }
+
+    func skipIntro() {
+        guard canSkipIntro, let firstNoteTime else { return }
+        start(at: max(0, firstNoteTime - 3))
+    }
+
+    private func start(at position: Double) {
         guard let audio, let chart, !chart.notes.isEmpty else { return }
         stopPreview()
-        audio.stop(); audio.currentTime = 0
+        audio.stop(); audio.currentTime = position
         session = DrumGameSession(chart: chart); laneFeedback = [:]; lastFeedback = nil
         feedback = "跟著音符，準備開始"
-        resumePosition = 0
+        resumePosition = position
         audioEndedAt = nil
-        time = chartTime(-3)
+        time = chartTime(position - 3)
         scheduledStart = audio.deviceCurrentTime + 3
         guard audio.play(atTime: scheduledStart) else { error = "無法開始播放音訊"; return }
         phase = .playing
@@ -298,6 +313,8 @@ struct DrumGameView: View {
         .onChange(of: game.phase) { _, phase in if phase == .playing { showComparison = false } }
         .onChange(of: selected) { _, _ in configure() }
         .onChange(of: worker.results[worker.key(song, selected)]?.sourceSHA256) { _, _ in configure() }
+        // Reprocessing the same recording keeps its SHA but changes the chart.
+        .onChange(of: result?.notes) { _, _ in configure() }
         .onChange(of: offsetMS) { _, value in game.offsetMS = value }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in game.pause() }
         .onAppear {
@@ -418,6 +435,11 @@ struct DrumGameView: View {
         if game.phase == .playing, game.countdown == nil, let event = game.lastFeedback, game.feedbackAge < 0.65 {
             DrumFeedbackBanner(event: event)
                 .allowsHitTesting(false).id(event.id)
+        } else if let remaining = game.waitingForFirstNote {
+            VStack(spacing: 3) {
+                Text("等待首個鼓點").font(.headline)
+                Text(String(format: "還有 %.1f 秒", remaining)).monospacedDigit()
+            }.foregroundStyle(.cyan)
         } else {
             Text(game.feedback).font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(game.feedbackColor)
         }
@@ -452,6 +474,14 @@ struct DrumGameView: View {
                 Text(game.session.chart.notes.isEmpty ? "沒有偵測到鼓點，請試另一個模型。" : "空白鍵開始／暫停 · 按住按鍵不會連打")
                     .foregroundStyle(.secondary).font(.callout)
                 Text("音符到判定線／按鍵中央時擊打").foregroundStyle(.secondary).font(.callout)
+                if game.phase == .ready, let first = game.firstNoteTime {
+                    Text(String(format: "首個鼓點在 %.1f 秒，之前沒有音符", first))
+                        .font(.callout).foregroundStyle(.cyan)
+                }
+                if game.canSkipIntro {
+                    Button("跳過前奏，從首個鼓點前 3 秒開始") { game.skipIntro() }
+                        .buttonStyle(.borderedProminent).tint(.cyan).disabled(busy || !game.audioAvailable)
+                }
             }
             .padding(22).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         }

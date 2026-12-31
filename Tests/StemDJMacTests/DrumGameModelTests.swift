@@ -14,6 +14,43 @@ final class DrumGameModelTests: XCTestCase {
         return (model, audio, clock)
     }
 
+    func testLongIntroReportsWaitThenAllowsFirstNote() async {
+        let (model, audio, _) = setup(notes: [DrumNote(time: 6, lane: .kick)])
+        audio.deviceCurrentTime = 104; audio.currentTime = 1
+        model.tick()
+        XCTAssertEqual(model.waitingForFirstNote ?? -1, 5, accuracy: 1e-9)
+        XCTAssertTrue(model.session.results.allSatisfy { $0 == nil })
+        audio.currentTime = 6; model.tick()
+        XCTAssertNil(model.waitingForFirstNote)
+        model.hit(.kick)
+        XCTAssertEqual(model.session.lastHit?.judgement, .perfect)
+    }
+
+    func testSkipIntroSeeksAudioAndKeepsFirstNotePlayable() async {
+        let (model, audio, _) = setup(notes: [DrumNote(time: 6, lane: .kick)])
+        model.configure(chart: DrumChart(duration: 10, notes: [DrumNote(time: 6, lane: .kick)]),
+                        source: URL(fileURLWithPath: "/test/audio.wav"))
+        model.offsetMS = 150
+        XCTAssertTrue(model.canSkipIntro)
+        model.skipIntro()
+        XCTAssertEqual(audio.currentTime, 3, accuracy: 1e-9)
+        XCTAssertEqual(model.countdown, 3)
+        XCTAssertEqual(model.displayTime, 2.85, accuracy: 1e-9)
+        model.hit(.kick)
+        XCTAssertEqual(model.session.strayHits, 0)
+        audio.deviceCurrentTime = 107; audio.currentTime = 6.15
+        model.tick(); model.hit(.kick)
+        XCTAssertEqual(model.session.lastHit?.judgement, .perfect)
+        XCTAssertEqual(model.session.count(.miss), 0)
+    }
+
+    func testSkipIntroDoesNotSkipOpeningNotesOrSeekWhilePlaying() async {
+        let (model, audio, _) = setup(notes: [DrumNote(time: 1, lane: .kick)])
+        XCTAssertFalse(model.canSkipIntro)
+        model.skipIntro()
+        XCTAssertEqual(audio.currentTime, 0)
+    }
+
     func testVisualAndJudgementUseTheSamePositiveAndNegativeCalibration() async {
         for offset in [-150.0, 0, 150] {
             let (model, audio, _) = setup(notes: [DrumNote(time: 1, lane: .kick)])

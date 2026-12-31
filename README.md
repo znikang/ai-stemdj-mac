@@ -18,7 +18,10 @@ Each engine can also be run separately. First use installs an isolated Python
 | Drum | Kick | Snare | Closed hat | Open hat | High tom | Low tom | Crash | Ride |
 
 Space starts/pauses/resumes. Held keys do not repeat. Losing window/app focus
-pauses the game. Playback uses the original recording with its drums audible;
+pauses the game. The ready screen shows the first detected note time, and playback
+shows a wait countdown before that note. For intros longer than five seconds,
+**跳過前奏** starts three seconds before the first note without discarding it.
+Playback uses the original recording with its drums audible;
 this version scores keyboard timing and does not synthesize replacement drums.
 Perfect/Good/OK windows are ±45/90/140 ms; late notes are Misses and stray
 hits break the combo and reduce accuracy. Input calibration is saved in Settings:
