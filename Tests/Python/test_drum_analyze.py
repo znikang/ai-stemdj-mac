@@ -28,6 +28,32 @@ class DrumAnalysisTests(unittest.TestCase):
         for index in (1, 3, 4, 5):
             self.assertIn(notes[index], result)  # softer simultaneous cymbals and other families stay
 
+    def test_snare_duplicate_hat_is_removed_but_independent_hat_is_kept(self):
+        sr = drums.SR
+        t = np.arange(sr) / sr
+        elapsed = np.maximum(0, t - 0.5)
+        rng = np.random.default_rng(72)
+        snare = ((t >= 0.5) * rng.uniform(-1, 1, sr) * np.exp(-elapsed * 30)).astype(np.float32)
+        bleed = snare * 0.3
+        bright_hat = ((t >= 0.5) * np.sin(2 * np.pi * 7000 * elapsed) * np.exp(-elapsed * 30)).astype(np.float32)
+        independent = ((t >= 0.5) * rng.uniform(-1, 1, sr) * (1 - np.exp(-elapsed * 100)) * np.exp(-elapsed * 8)).astype(np.float32)
+        def note(name, samples, time=0.5):
+            return dict(time=time, lane=1 if name == "snare" else 2, _stem=name,
+                        _shape=drums.drum_attack_shape(samples, time))
+        sn = note("snare", snare)
+        for name in ("hh", "hihat"):
+            duplicate = note(name, bleed)
+            self.assertEqual(drums.remove_snare_hat_duplicates([sn, duplicate]), ([sn], 1))
+            for samples in (bright_hat, independent):
+                hat = note(name, samples)
+                kept, removed = drums.remove_snare_hat_duplicates([sn, hat])
+                self.assertEqual(removed, 0)
+                self.assertEqual(len(kept), 2)
+            # Isolated hats and a separate attack must not be deleted.
+            self.assertEqual(drums.remove_snare_hat_duplicates([duplicate])[1], 0)
+            later = note(name, bleed, time=0.52)
+            self.assertEqual(drums.remove_snare_hat_duplicates([sn, later])[1], 0)
+
     def test_tiny_tom_and_ride_residuals_are_not_promoted_by_normalization(self):
         reference = self.pulse()
         for name, gain in (("toms", 0.005), ("ride", 0.02)):
@@ -129,7 +155,7 @@ class DrumAnalysisTests(unittest.TestCase):
             with patch.object(drums, "run_mdx", side_effect=AssertionError("model must not run")):
                 drums.analyse(settings)
             result = json.loads((out / "result.json").read_text())
-            self.assertEqual(result["version"], 4)
+            self.assertEqual(result["version"], 5)
             self.assertTrue(result["reusedStems"])
             self.assertEqual(result["seconds"], 123.4)
             self.assertEqual(len(result["stems"]), 6)

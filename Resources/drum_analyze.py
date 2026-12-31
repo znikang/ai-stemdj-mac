@@ -22,7 +22,7 @@ from collections import Counter
 
 MDX_REVISION = "1afae58e3c64ba86c3ec20c44826a142fc889e8f"
 LARS_REVISION = "17d631fd18e77ee2f1d23ee7b3fc0fb46ae629e2"
-PIPELINE_VERSION = 4
+PIPELINE_VERSION = 5
 SR = 44100
 MDX_MIRROR = ("https://huggingface.co/Politrees/UVR_resources/resolve/"
               "83719e1e624d07842f914d856722af6f463e88cb/models/MDX23C/"
@@ -301,6 +301,60 @@ def event_evidence(stem, reference, time, sr=SR):
     return accepted, reason, contribution, float(rise[significant].max(initial=0))
 
 
+def drum_attack_shape(audio, time, sr=SR):
+    """Short RMS envelope and low/mid-band fraction, without stereo cancellation."""
+    import numpy as np
+    x = np.asarray(audio, dtype=np.float32)
+    if x.ndim == 1:
+        x = x[:, None]
+    start = max(0, int((time - 0.004) * sr))
+    end = min(len(x), int((time + 0.080) * sr))
+    segment = x[start:end]
+    hop = max(1, int(sr * 0.005))
+    count = len(segment) // hop
+    if count < 8:
+        return None
+    rms = np.sqrt(np.mean(segment[:count * hop].reshape(count, hop, x.shape[1]) ** 2, axis=(1, 2)))
+    power = np.mean(np.abs(np.fft.rfft(segment * np.hanning(len(segment))[:, None], axis=0)) ** 2, axis=1)
+    frequencies = np.fft.rfftfreq(len(segment), 1 / sr)
+    body = float(power[frequencies < 4000].sum() / max(float(power.sum()), 1e-20))
+    return rms, body
+
+
+def remove_snare_hat_duplicates(notes):
+    """Suppress a broadband snare component falsely emitted as a second hat.
+    Mere simultaneity is insufficient: require the same attack, appreciable
+    low/mid body in the hat, and nearly identical envelope decay. Independent
+    hat spectra/decays and isolated hats remain. This is a conservative heuristic.
+    """
+    import numpy as np
+    snares = sorted((note for note in notes if note["_stem"] == "snare" and note.get("_shape") is not None),
+                    key=lambda note: note["time"])
+    kept, removed = [], 0
+    cursor = 0
+    for note in sorted(notes, key=lambda note: (note["time"], note["lane"])):
+        while cursor < len(snares) and snares[cursor]["time"] < note["time"] - 0.010:
+            cursor += 1
+        duplicate = False
+        shape = note.get("_shape")
+        if note["_stem"] in ("hh", "hihat") and shape is not None and shape[1] >= 0.03:
+            for snare in snares[cursor:]:
+                if snare["time"] > note["time"] + 0.010:
+                    break
+                a, b = shape[0], snare["_shape"][0]
+                count = min(len(a), len(b))
+                a, b = a[:count] - a[:count].mean(), b[:count] - b[:count].mean()
+                norm = float(np.linalg.norm(a) * np.linalg.norm(b))
+                if norm > 1e-12 and float(np.dot(a, b)) / norm >= 0.95:
+                    duplicate = True
+                    break
+        if duplicate:
+            removed += 1
+        else:
+            kept.append(note)
+    return kept, removed
+
+
 def prune_notes(notes, reference, sr=SR):
     """Coverage-oriented cleanup, retaining softer attacks and cymbals.
     Confirm audibility in the original drum mixture. Suppress a much weaker
@@ -416,7 +470,7 @@ def analyse(spec):
         if set(old_files) != expected:
             raise RuntimeError("舊分軌不完整")
         seconds = float(previous["seconds"])
-        say("沿用已有分軌，核對起音與串音；不重跑模型…")
+        say("沿用已有分軌，核對起音與重複鼓點；不重跑模型…")
 
         def cached_items():
             for name, file in old_files.items():
@@ -460,18 +514,23 @@ def analyse(spec):
                 lane, inferred = classify(stem, samples, t)
                 attack = samples[int(t * SR):min(len(samples), int((t + 0.030) * SR))]
                 strength = float(np.sqrt(np.mean(attack * attack))) if len(attack) else 0
+                shape = drum_attack_shape(samples, t) if stem in ("snare", "hh", "hihat") else None
                 notes.append(dict(time=t, lane=lane, velocity=velocity, inferred=inferred,
-                                  _strength=strength, _stem=stem))
+                                  _strength=strength, _stem=stem, _shape=shape))
             stem_info.append(dict(name=stem, file=file, noteCount=len(events)))
         notes = prune_notes(notes, audio)
+        notes, duplicates = remove_snare_hat_duplicates(notes)
+        if duplicates:
+            rejected["snare-hat-duplicate"] += duplicates
         counts = Counter(n["_stem"] for n in notes)
         for stem in stem_info:
             stem["noteCount"] = counts[stem["name"]]
         for note in notes:
             note.pop("_strength")
             note.pop("_stem")
+            note.pop("_shape", None)
         notes.sort(key=lambda n: (n["time"], n["lane"]))
-        warnings = ["串音檢查 v4：核對原鼓軌起音與分軌能量，排除微弱殘留及尾音誤點；仍可能漏點或有鼓種誤判。",
+        warnings = ["重複檢查 v5：核對起音、能量及衰減形狀，排除小鼓被重複判成 Hi-hat 的候選；鼓種仍屬估算。",
                     "開閉 Hi-hat、高低 Tom 為後處理估算，並非模型直接辨識。"]
         if engine == "larsnet":
             warnings.append("LarsNet 的 Crash／Ride 共用 cymbals 音軌；遊戲軌道以啟發式分配。")

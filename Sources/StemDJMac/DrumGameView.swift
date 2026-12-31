@@ -405,7 +405,7 @@ struct DrumGameView: View {
 
     private func engineCard(_ engine: DrumAnalysisEngine) -> some View {
         let r = worker.result(song, engine)
-        let analyzeLabel = r.map { $0.version < 4 ? "更新鼓點（沿用分軌）" : "讀取／檢查快取" } ?? "分析此模型"
+        let analyzeLabel = r.map { $0.version < 5 ? "更新鼓點（沿用分軌）" : "讀取／檢查快取" } ?? "分析此模型"
         return VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text(engine.label).font(.headline)
@@ -417,7 +417,7 @@ struct DrumGameView: View {
                 Text(String(format: "%d 個鼓點 · 分離 %.1f 秒 · %@", r.notes.count, r.seconds, r.device.uppercased()))
                     .font(.caption).monospacedDigit()
                 if let seconds = r.onsetSeconds {
-                    Text(String(format: "%@ v%d · 鼓點整理 %.1f 秒", r.version >= 4 ? "串音檢查" : r.version >= 3 ? "涵蓋優先" : "清晰鼓點", r.version, seconds))
+                    Text(String(format: "%@ v%d · 鼓點整理 %.1f 秒", r.version >= 5 ? "重複檢查" : r.version >= 4 ? "串音檢查" : r.version >= 3 ? "涵蓋優先" : "清晰鼓點", r.version, seconds))
                         .font(.caption2).foregroundStyle(.secondary)
                 } else {
                     Text("舊版譜面，更新鼓點即可沿用分軌，不必重跑模型。")

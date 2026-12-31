@@ -62,7 +62,13 @@ Opening the game restores valid cached charts without installing or downloading
 anything. MDX weights have a fixed-revision Hugging Face mirror plus the wrapper's
 GitHub release host; both must match the wrapper's recorded SHA-256 before use.
 
-Chart pipeline v4 validates every stem candidate against the original drum
+Chart pipeline v5 additionally checks simultaneous snare/hat candidates. A hat
+candidate is removed only when it is within 10 ms of a snare, contains at least
+3% low/mid-band energy below 4 kHz, and their short RMS envelope correlation is
+at least 0.95. Isolated hats, distinct spectra and independent decays remain.
+This heuristic can still confuse acoustically similar simultaneous hits.
+
+The v4 checks remain: the pipeline validates every stem candidate against the original drum
 mixture. It rejects residuals below 3.5% of local mixture RMS and requires an
 energy rise in at least one significant frequency band in that mixture. This
 addresses nearly silent Tom/Ride leakage being normalized into full-strength
@@ -70,7 +76,7 @@ notes, and delayed Ride events coming from snare tails. Overlapping attacks in
 different bands can remain; it does not disable any drum class. Very soft masked
 hits can still be rejected, and surviving class labels can still be wrong.
 The relaxed v3 onset thresholds remain for quiet isolated hits. The newest valid
-v3/v2/v1 stem cache is reused to update the chart without rerunning a model;
+v4/v3/v2/v1 stem cache is reused to update the chart without rerunning a model;
 previous charts and separation time are preserved. `rejectedCandidates` records
 rejection reasons separately from retained stem-note counts.
 

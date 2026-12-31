@@ -27,7 +27,7 @@ final class DrumAnalysisCacheTests: XCTestCase {
     }
 
     func testRefreshedChartPreservesSeparationTimeAndHasSeparateOnsetTime() throws {
-        let (folder, result) = try fixture(version: 4)
+        let (folder, result) = try fixture(version: 5)
         defer { try? FileManager.default.removeItem(at: folder) }
         XCTAssertEqual(result.seconds, 20)
         XCTAssertEqual(result.onsetSeconds, 1.25)
@@ -39,7 +39,7 @@ final class DrumAnalysisCacheTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var folders: [Int: URL] = [:]
-        for version in [1, 2, 3] {
+        for version in [1, 2, 3, 4] {
             let (fixtureFolder, result) = try fixture(version: version)
             defer { try? FileManager.default.removeItem(at: fixtureFolder) }
             let folder = root.appendingPathComponent("drum-game/mdx23c-v\(version)-\(DrumAnalyzer.mdxRevision.prefix(8))-test-hash")
@@ -49,12 +49,12 @@ final class DrumAnalysisCacheTests: XCTestCase {
             folders[version] = folder
         }
         let latest = DrumAnalyzer.reusableCache(directory: root, engine: .mdx23c, revision: DrumAnalyzer.mdxRevision, hash: "test-hash")
-        XCTAssertEqual(latest?.result.version, 3)
+        XCTAssertEqual(latest?.result.version, 4)
         XCTAssertFalse(DrumAnalyzer.valid(latest!.result, engine: .mdx23c, revision: DrumAnalyzer.mdxRevision, hash: "test-hash", folder: latest!.folder))
-        try FileManager.default.removeItem(at: folders[3]!.appendingPathComponent("kick.wav"))
+        try FileManager.default.removeItem(at: folders[4]!.appendingPathComponent("kick.wav"))
         let fallback = DrumAnalyzer.reusableCache(directory: root, engine: .mdx23c, revision: DrumAnalyzer.mdxRevision, hash: "test-hash")
-        XCTAssertEqual(fallback?.result.version, 2)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: folders[3]!.appendingPathComponent("result.json").path))
+        XCTAssertEqual(fallback?.result.version, 3)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folders[4]!.appendingPathComponent("result.json").path))
     }
 
     func testMismatchedSourceOrMissingStemCannotBeReused() throws {
