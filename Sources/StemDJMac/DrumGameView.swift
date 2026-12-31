@@ -275,22 +275,25 @@ struct DrumGameView: View {
     @State private var selected = DrumAnalysisEngine.mdx23c
     @State private var showComparison = true
     @State private var verification = false
+    @State private var difficulty = DrumDifficulty.easy
     @AppStorage("drumInputOffsetMS") private var offsetMS = 0.0
     @AppStorage("drumScrollSeconds") private var travel = 2.4
 
     private var result: DrumAnalysisResult? { worker.result(song, selected) }
     private var busy: Bool { !verification && worker.runningSong != nil }
     private var hasChart: Bool { verification || result != nil }
+    private var activeLanes: [DrumLane] { verification ? DrumDifficulty.easy.lanes : difficulty.lanes }
 
     var body: some View {
         VStack(spacing: 14) {
             header
             if showComparison && !verification { comparison }
             if hasChart {
+                difficultyStrip
                 scoreStrip
                 DrumHighway(session: game.session, time: game.displayTime, travel: travel,
                             events: game.laneFeedback, frameUptime: ProcessInfo.processInfo.systemUptime,
-                            onHit: { game.hit($0) })
+                            lanes: activeLanes, onHit: { game.hit($0) })
                     .overlay { gameOverlay }
                     .frame(minHeight: 210, maxHeight: .infinity)
                 controls
@@ -310,10 +313,11 @@ struct DrumGameView: View {
         .frame(minWidth: 940, idealWidth: 1080, minHeight: 720, idealHeight: 840)
         .background(Color(red: 0.035, green: 0.045, blue: 0.075))
         .preferredColorScheme(.dark)
-        .background(DrumKeyboard(onHit: { lane, stamp in if !busy && hasChart { game.hit(lane, eventUptime: stamp) } },
+        .background(DrumKeyboard(onHit: { lane, stamp in if !busy && hasChart && activeLanes.contains(lane) { game.hit(lane, eventUptime: stamp) } },
                                  onToggle: { if !busy && hasChart { game.toggle() } }, onFocusLost: game.pause))
         .onChange(of: game.phase) { _, phase in if phase == .playing { showComparison = false } }
         .onChange(of: selected) { _, _ in configure() }
+        .onChange(of: difficulty) { _, _ in if !verification { configure() } }
         .onChange(of: worker.results[worker.key(song, selected)]?.sourceSHA256) { _, _ in if !verification { configure() } }
         // Reprocessing the same recording keeps its SHA but changes the chart.
         .onChange(of: result?.notes) { _, _ in if !verification { configure() } }
@@ -349,6 +353,27 @@ struct DrumGameView: View {
             Button(showComparison ? "收起模型比較" : "模型比較") { showComparison.toggle() }
                 .disabled(verification || game.phase == .playing)
             Button("關閉") { dismiss() }.keyboardShortcut(.escape, modifiers: [])
+        }
+    }
+
+    private var difficultyStrip: some View {
+        HStack(spacing: 14) {
+            if verification {
+                Label("已知鼓點驗證 · 2 鍵 · 16 點", systemImage: "checkmark.seal")
+                    .foregroundStyle(.cyan)
+            } else {
+                Text("難度").font(.headline)
+                Picker("難度", selection: $difficulty) {
+                    ForEach(DrumDifficulty.allCases) { level in Text(level.label).tag(level) }
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 230)
+                .disabled(game.phase == .playing)
+                Text(difficulty.detail).font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Text("\(game.session.chart.notes.count) / \(result?.notes.count ?? 0) 個鼓點")
+                    .font(.caption).monospacedDigit()
+                Text("切換會重設分數").font(.caption2).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -476,8 +501,8 @@ struct DrumGameView: View {
             .padding(24).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
         } else if game.phase == .paused || game.phase == .ready {
             VStack(spacing: 8) {
-                Text(game.phase == .paused ? "已暫停" : verification ? "簡單鼓點驗證" : "八鍵準備").font(.title.bold())
-                Text(verification ? "A 大鼓    S 小鼓" : "A S D F    J K L ;").font(.system(.title2, design: .monospaced)).foregroundStyle(.cyan)
+                Text(game.phase == .paused ? "已暫停" : verification ? "簡單鼓點驗證" : "\(activeLanes.count)鍵準備").font(.title.bold())
+                Text(verification ? "A 大鼓    S 小鼓" : activeLanes.map(\.key).joined(separator: "   ")).font(.system(.title2, design: .monospaced)).foregroundStyle(.cyan)
                 Text(game.session.chart.notes.isEmpty ? "沒有偵測到鼓點，請試另一個模型。" : "空白鍵開始／暫停 · 按住按鍵不會連打")
                     .foregroundStyle(.secondary).font(.callout)
                 Text("音符到判定線／按鍵中央時擊打").foregroundStyle(.secondary).font(.callout)
@@ -532,7 +557,7 @@ struct DrumGameView: View {
         }
         game.offsetMS = offsetMS
         guard let result else { game.stop(); return }
-        game.configure(chart: result.chart, source: URL(fileURLWithPath: song.sourcePath))
+        game.configure(chart: difficulty.chart(from: result.chart), source: URL(fileURLWithPath: song.sourcePath))
     }
     private func analyze(_ engines: [DrumAnalysisEngine]) {
         game.pause(); game.stopPreview()
@@ -548,15 +573,16 @@ struct DrumHighway: View {
     let travel: Double
     let events: [DrumLane: DrumFeedback]
     let frameUptime: Double
+    var lanes: [DrumLane] = DrumLane.allCases
     let onHit: (DrumLane) -> Void
 
     var body: some View {
         GeometryReader { geo in
-            let width = geo.size.width / 8
+            let width = geo.size.width / CGFloat(max(1, lanes.count))
             let hitY = geo.size.height - 66
             Canvas { context, size in
-                for lane in DrumLane.allCases {
-                    let x = CGFloat(lane.rawValue) * width
+                for (laneIndex, lane) in lanes.enumerated() {
+                    let x = CGFloat(laneIndex) * width
                     let color = drumColors[lane.rawValue]
                     let event = events[lane]
                     let age = frameUptime - (event?.uptime ?? -.infinity)
@@ -584,9 +610,9 @@ struct DrumHighway: View {
                 var index = lo
                 while index < notes.count && notes[index].time <= time + travel {
                     let note = notes[index]
-                    if session.results[index] == nil {
+                    if session.results[index] == nil, let laneIndex = lanes.firstIndex(of: note.lane) {
                         let y = hitY - CGFloat((note.time - time) / travel) * hitY
-                        let x = CGFloat(note.lane.rawValue) * width + 8
+                        let x = CGFloat(laneIndex) * width + 8
                         let rect = CGRect(x: x, y: y - 8, width: width - 16, height: 16)
                         context.fill(Path(roundedRect: rect, cornerRadius: 4), with: .color(drumColors[note.lane.rawValue]))
                         if note.inferred {
@@ -599,7 +625,7 @@ struct DrumHighway: View {
                              at: CGPoint(x: 28, y: hitY + 10))
             }
             HStack(spacing: 0) {
-                ForEach(DrumLane.allCases, id: \.rawValue) { lane in
+                ForEach(lanes, id: \.rawValue) { lane in
                     let event = events[lane]
                     let age = frameUptime - (event?.uptime ?? -.infinity)
                     let active = age >= 0 && age < 0.22
@@ -624,7 +650,7 @@ struct DrumHighway: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.12)))
-        .accessibilityLabel("八軌打鼓譜面，按鍵 A S D F J K L 分號")
+        .accessibilityLabel("鼓譜，按鍵 \(lanes.map(\.key).joined(separator: " "))")
     }
 }
 

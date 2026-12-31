@@ -22,6 +22,13 @@ reference notes at 120 BPM (A/S alternating). It uses the same audio clock,
 renderer and scoring with zero calibration, leaving the saved song calibration
 unchanged. This checks playback/game timing independently of model estimates.
 
+Difficulty is selected in the game: **簡單** uses A/S (kick/snare) with fewer
+roll notes, **中等** uses A/S/D/F (adds hats), and **困難** keeps all eight
+lanes and the full chart. Medium contains every easy note. Simplification only
+removes notes, preserving their original times, drum labels and recording.
+Switch while stopped/paused; changing difficulty resets the score and does not
+rerun a model. Only active lane keys count as input.
+
 Space starts/pauses/resumes. Held keys do not repeat. Losing window/app focus
 pauses the game. The ready screen shows the first detected note time, and playback
 shows a wait countdown before that note. For intros longer than five seconds,
