@@ -17,6 +17,11 @@ Each engine can also be run separately. First use installs an isolated Python
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Drum | Kick | Snare | Closed hat | Open hat | High tom | Low tom | Crash | Ride |
 
+**簡單鼓點驗證** creates a 12-second synthetic kick/snare exercise with 16 exact
+reference notes at 120 BPM (A/S alternating). It uses the same audio clock,
+renderer and scoring with zero calibration, leaving the saved song calibration
+unchanged. This checks playback/game timing independently of model estimates.
+
 Space starts/pauses/resumes. Held keys do not repeat. Losing window/app focus
 pauses the game. The ready screen shows the first detected note time, and playback
 shows a wait countdown before that note. For intros longer than five seconds,

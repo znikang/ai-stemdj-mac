@@ -274,17 +274,19 @@ struct DrumGameView: View {
     @ObservedObject private var worker = DrumAnalysisWorker.shared
     @State private var selected = DrumAnalysisEngine.mdx23c
     @State private var showComparison = true
+    @State private var verification = false
     @AppStorage("drumInputOffsetMS") private var offsetMS = 0.0
     @AppStorage("drumScrollSeconds") private var travel = 2.4
 
     private var result: DrumAnalysisResult? { worker.result(song, selected) }
-    private var busy: Bool { worker.runningSong != nil }
+    private var busy: Bool { !verification && worker.runningSong != nil }
+    private var hasChart: Bool { verification || result != nil }
 
     var body: some View {
         VStack(spacing: 14) {
             header
-            if showComparison { comparison }
-            if let result {
+            if showComparison && !verification { comparison }
+            if hasChart {
                 scoreStrip
                 DrumHighway(session: game.session, time: game.displayTime, travel: travel,
                             events: game.laneFeedback, frameUptime: ProcessInfo.processInfo.systemUptime,
@@ -292,7 +294,7 @@ struct DrumGameView: View {
                     .overlay { gameOverlay }
                     .frame(minHeight: 210, maxHeight: .infinity)
                 controls
-                Text(result.warnings.joined(separator: " "))
+                Text(verification ? "人工基準：120 BPM，16 個已知鼓點，A 大鼓／S 小鼓。驗證使用 0 ms 校正，歌曲的校正設定會保留。這項驗證不代表歌曲分軌準確率。" : (result?.warnings.joined(separator: " ") ?? ""))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(3)
             } else {
                 Spacer()
@@ -308,14 +310,14 @@ struct DrumGameView: View {
         .frame(minWidth: 940, idealWidth: 1080, minHeight: 720, idealHeight: 840)
         .background(Color(red: 0.035, green: 0.045, blue: 0.075))
         .preferredColorScheme(.dark)
-        .background(DrumKeyboard(onHit: { lane, stamp in if !busy && result != nil { game.hit(lane, eventUptime: stamp) } },
-                                 onToggle: { if !busy && result != nil { game.toggle() } }, onFocusLost: game.pause))
+        .background(DrumKeyboard(onHit: { lane, stamp in if !busy && hasChart { game.hit(lane, eventUptime: stamp) } },
+                                 onToggle: { if !busy && hasChart { game.toggle() } }, onFocusLost: game.pause))
         .onChange(of: game.phase) { _, phase in if phase == .playing { showComparison = false } }
         .onChange(of: selected) { _, _ in configure() }
-        .onChange(of: worker.results[worker.key(song, selected)]?.sourceSHA256) { _, _ in configure() }
+        .onChange(of: worker.results[worker.key(song, selected)]?.sourceSHA256) { _, _ in if !verification { configure() } }
         // Reprocessing the same recording keeps its SHA but changes the chart.
-        .onChange(of: result?.notes) { _, _ in configure() }
-        .onChange(of: offsetMS) { _, value in game.offsetMS = value }
+        .onChange(of: result?.notes) { _, _ in if !verification { configure() } }
+        .onChange(of: offsetMS) { _, value in if !verification { game.offsetMS = value } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in game.pause() }
         .onAppear {
             game.offsetMS = offsetMS
@@ -336,11 +338,16 @@ struct DrumGameView: View {
             Image(systemName: "waveform.circle.fill").font(.system(size: 34)).foregroundStyle(.cyan)
             VStack(alignment: .leading, spacing: 3) {
                 Text("DRUM STAGE").font(.system(.title2, design: .rounded, weight: .black)).tracking(3)
-                Text(song.title).foregroundStyle(.secondary).lineLimit(1)
+                Text(verification ? "簡單鼓點驗證 · A 大鼓／S 小鼓" : song.title).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
+            Button(verification ? "回歌曲譜面" : "簡單鼓點驗證") {
+                game.stop()
+                verification.toggle()
+                configure()
+            }.disabled(game.phase == .playing)
             Button(showComparison ? "收起模型比較" : "模型比較") { showComparison.toggle() }
-                .disabled(game.phase == .playing)
+                .disabled(verification || game.phase == .playing)
             Button("關閉") { dismiss() }.keyboardShortcut(.escape, modifiers: [])
         }
     }
@@ -469,8 +476,8 @@ struct DrumGameView: View {
             .padding(24).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
         } else if game.phase == .paused || game.phase == .ready {
             VStack(spacing: 8) {
-                Text(game.phase == .paused ? "已暫停" : "八鍵準備").font(.title.bold())
-                Text("A S D F    J K L ;").font(.system(.title2, design: .monospaced)).foregroundStyle(.cyan)
+                Text(game.phase == .paused ? "已暫停" : verification ? "簡單鼓點驗證" : "八鍵準備").font(.title.bold())
+                Text(verification ? "A 大鼓    S 小鼓" : "A S D F    J K L ;").font(.system(.title2, design: .monospaced)).foregroundStyle(.cyan)
                 Text(game.session.chart.notes.isEmpty ? "沒有偵測到鼓點，請試另一個模型。" : "空白鍵開始／暫停 · 按住按鍵不會連打")
                     .foregroundStyle(.secondary).font(.callout)
                 Text("音符到判定線／按鍵中央時擊打").foregroundStyle(.secondary).font(.callout)
@@ -498,13 +505,15 @@ struct DrumGameView: View {
                 Text("下落時間").font(.caption)
                 Slider(value: $travel, in: 1.2...4.0, step: 0.1).frame(width: 100)
                 Text(String(format: "%.1f s", travel)).font(.caption).monospacedDigit()
-                Text("音畫校正").font(.caption)
-                Slider(value: $offsetMS, in: -500...500, step: 5).frame(width: 140)
-                    .disabled(game.phase == .playing)
-                Text(String(format: "%+.0f ms", offsetMS)).font(.caption).monospacedDigit().frame(width: 60)
-                Button("歸零") { offsetMS = 0 }.disabled(game.phase == .playing)
+                Text(verification ? "驗證校正固定 0 ms" : "音畫校正").font(.caption)
+                if !verification {
+                    Slider(value: $offsetMS, in: -500...500, step: 5).frame(width: 140)
+                        .disabled(game.phase == .playing)
+                    Text(String(format: "%+.0f ms", offsetMS)).font(.caption).monospacedDigit().frame(width: 60)
+                    Button("歸零") { offsetMS = 0 }.disabled(game.phase == .playing)
+                }
             }
-            Text("音符比鼓聲早到判定線 → 增加校正；比鼓聲晚 → 減少。暫停時可調整，畫面與判分一起改。")
+            Text(verification ? "每半秒一聲，A／S 交替，共 16 次；開始後先倒數，再等 2 秒。音符到線時應同時聽到鼓聲。" : "音符比鼓聲早到判定線 → 增加校正；比鼓聲晚 → 減少。暫停時可調整，畫面與判分一起改。")
                 .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             Text("綠：Perfect · 青：Good · 黃：OK · 紅：漏打 · 橘：空打。帶小圓點的音符為鼓種估算。")
                 .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
@@ -512,6 +521,16 @@ struct DrumGameView: View {
     }
 
     private func configure() {
+        if verification {
+            do {
+                let source = FileManager.default.temporaryDirectory.appendingPathComponent("stemdj-drum-verification-v1.wav")
+                try DrumVerification.wavData().write(to: source, options: .atomic)
+                game.offsetMS = 0
+                game.configure(chart: DrumVerification.chart, source: source)
+            } catch { game.error = "無法建立鼓點驗證：\(error.localizedDescription)" }
+            return
+        }
+        game.offsetMS = offsetMS
         guard let result else { game.stop(); return }
         game.configure(chart: result.chart, source: URL(fileURLWithPath: song.sourcePath))
     }
