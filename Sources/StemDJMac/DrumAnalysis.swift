@@ -94,7 +94,7 @@ final class DrumAnalysisWorker: ObservableObject {
 enum DrumAnalyzer {
     static let mdxRevision = "1afae58e3c64ba86c3ec20c44826a142fc889e8f"
     static let larsRevision = "17d631fd18e77ee2f1d23ee7b3fc0fb46ae629e2"
-    static let pipeline = "2"
+    static let pipeline = "3"
     static var home: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("StemDJ/drum-models", isDirectory: true)
@@ -128,14 +128,13 @@ enum DrumAnalyzer {
            valid(result, engine: engine, revision: revision, hash: hash, folder: folder) {
             return Output(result: result, folder: folder, cached: true)
         }
-        // Refresh onset detection from v1 audio without rerunning either
-        // separator. Preserve the old chart for later comparison/recovery.
-        let legacyFolder = directory.appendingPathComponent("drum-game/\(engine.rawValue)-v1-\(revision.prefix(8))-\(hash)")
-        let legacy = (try? Data(contentsOf: legacyFolder.appendingPathComponent("result.json")))
-            .flatMap { try? JSONDecoder().decode(DrumAnalysisResult.self, from: $0) }
-        let reusable = legacy.map { valid($0, engine: engine, revision: revision, hash: hash, folder: legacyFolder, version: 1) } ?? false
+        // Prefer the newest reusable audio and preserve both prior charts.
+        let previous = reusableCache(directory: directory, engine: engine, revision: revision, hash: hash)
+        let legacy = previous?.result
+        let legacyFolder = previous?.folder
+        let reusable = previous != nil
         if cacheOnly && !reusable { throw CacheMiss() }
-        if cacheOnly && !FileManager.default.isExecutableFile(atPath: python.path), let legacy, reusable {
+        if cacheOnly && !FileManager.default.isExecutableFile(atPath: python.path), let legacy, let legacyFolder {
             return Output(result: legacy, folder: legacyFolder, cached: true)
         }
         // An invalid/incomplete cache is not a successful analysis.
@@ -149,7 +148,7 @@ enum DrumAnalyzer {
         try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
         var settings: [String: Any] = ["engine": engine.rawValue, "input": source.path,
             "output": folder.path, "home": home.path, "sourceSHA256": hash]
-        if reusable { settings["reuseDirectory"] = legacyFolder.path }
+        if let legacyFolder { settings["reuseDirectory"] = legacyFolder.path }
         try JSONSerialization.data(withJSONObject: settings).write(to: spec, options: .atomic)
         defer { try? FileManager.default.removeItem(at: spec) }
         do {
@@ -170,6 +169,18 @@ enum DrumAnalyzer {
         return Output(result: result, folder: folder, cached: false)
     }
 
+    static func reusableCache(directory: URL, engine: DrumAnalysisEngine, revision: String, hash: String)
+        -> (result: DrumAnalysisResult, folder: URL)? {
+        for version in [2, 1] {
+            let folder = directory.appendingPathComponent("drum-game/\(engine.rawValue)-v\(version)-\(revision.prefix(8))-\(hash)")
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent("result.json")),
+                  let result = try? JSONDecoder().decode(DrumAnalysisResult.self, from: data),
+                  valid(result, engine: engine, revision: revision, hash: hash, folder: folder, version: version) else { continue }
+            return (result, folder)
+        }
+        return nil
+    }
+
     /// Accept both the structured Python protocol and the pinned MDX tqdm
     /// output, which arrives as carriage-return-delimited stderr lines.
     static func separationProgress(_ line: String) -> Double? {
@@ -186,7 +197,7 @@ enum DrumAnalyzer {
     }
 
     static func valid(_ result: DrumAnalysisResult, engine: DrumAnalysisEngine,
-                              revision: String, hash: String, folder: URL, version: Int = 2) -> Bool {
+                              revision: String, hash: String, folder: URL, version: Int = 3) -> Bool {
         let names: Set<String> = engine == .mdx23c ? ["kick", "snare", "toms", "hh", "ride", "crash"] : ["kick", "snare", "toms", "hihat", "cymbals"]
         return result.version == version && result.engine == engine && result.revision == revision && result.sourceSHA256 == hash
             && result.duration.isFinite && result.duration > 0 && result.seconds.isFinite && result.seconds >= 0

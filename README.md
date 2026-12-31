@@ -50,18 +50,16 @@ Opening the game restores valid cached charts without installing or downloading
 anything. MDX weights have a fixed-revision Hugging Face mirror plus the wrapper's
 GitHub release host; both must match the wrapper's recorded SHA-256 before use.
 
-Chart pipeline v2 confirms spectral candidates against an energy rise and refines
-the timestamp on a millisecond RMS envelope. This reduces false notes on quiet
-backgrounds and ringing tails. A source-audio energy gate rejects quiet residuals,
-and much weaker cymbal predictions within 20 ms of a stronger cymbal are removed.
-Similarly strong cymbals and simultaneous kick/snare/tom hits are retained;
-very quiet ghost notes or softer simultaneous cymbals may be missed. It is still
-an estimated transcription, not an accuracy guarantee. Existing v1 stem audio is
-reused to rebuild v2 charts without running/downloading either separation model.
-The old chart is preserved; local hard links avoid duplicating unchanged WAVs
-when supported. Opening an existing song can perform this chart-only refresh in
-the background if its Python environment is already available. The displayed
-separation time stays the original model's time; chart-refresh time is separate.
+Chart pipeline v3 favours coverage: it retains softer attacks and more soft
+simultaneous cymbal hits than v2. Candidates still need an energy rise, and newly
+admitted soft events need transient evidence rather than sustained background
+noise. Times are refined on a millisecond RMS envelope; notes follow detected
+audio attacks rather than being snapped to a rigid beat grid. More candidates
+can include separation bleed, and this is not an accuracy guarantee. Existing
+v2 or v1 stem audio is reused without running/downloading separation models;
+the newest valid cache is preferred and previous charts remain available on disk.
+Opening the game refreshes the chart if its Python environment is available.
+The original separation time and chart-refresh time are displayed separately.
 
 ### Model output and limitations
 

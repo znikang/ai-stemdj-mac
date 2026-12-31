@@ -20,13 +20,13 @@ class DrumAnalysisTests(unittest.TestCase):
         x = self.pulse()
         def note(t, lane, strength):
             return dict(time=t, lane=lane, velocity=1, inferred=False, _strength=strength, _stem="test")
-        notes = [note(0.1, 0, 1), note(0.5, 2, 1), note(0.501, 7, 0.5),
-                 note(0.502, 0, 0.1), note(1.5, 6, 1), note(1.501, 7, 0.7)]
+        notes = [note(0.1, 0, 1), note(0.5, 2, 1), note(0.501, 7, 0.1),
+                 note(0.502, 0, 0.1), note(1.5, 6, 1), note(1.501, 7, 0.35)]
         result = drums.prune_notes(notes, x)
         self.assertNotIn(notes[0], result)  # no sound in the reference
         self.assertNotIn(notes[2], result)  # weak cymbal bleed
         for index in (1, 3, 4, 5):
-            self.assertIn(notes[index], result)  # real simultaneous families stay
+            self.assertIn(notes[index], result)  # softer simultaneous cymbals and other families stay
 
     def test_ringing_decay_does_not_create_repeated_strikes(self):
         sr = drums.SR
@@ -58,6 +58,15 @@ class DrumAnalysisTests(unittest.TestCase):
         self.assertEqual(len(events), 3)
         self.assertLess(abs(events[1][0] - 1.5), 0.008)
 
+    def test_very_soft_transient_survives_detection_and_reference_cleanup(self):
+        x = self.pulse()
+        x[drums.SR:drums.SR * 2] *= 0.025
+        events = drums.detect_onsets(x)
+        self.assertEqual(len(events), 3)
+        self.assertLess(abs(events[1][0] - 1.5), 0.008)
+        notes = [dict(time=t, lane=0, _strength=v, _stem="kick") for t, v in events]
+        self.assertEqual(drums.prune_notes(notes, x), notes)
+
     @unittest.skipUnless(importlib.util.find_spec("soundfile"), "needs soundfile for cache integration")
     def test_reuse_existing_stems_without_loading_model(self):
         import soundfile as sf
@@ -80,7 +89,7 @@ class DrumAnalysisTests(unittest.TestCase):
             with patch.object(drums, "run_mdx", side_effect=AssertionError("model must not run")):
                 drums.analyse(settings)
             result = json.loads((out / "result.json").read_text())
-            self.assertEqual(result["version"], 2)
+            self.assertEqual(result["version"], 3)
             self.assertTrue(result["reusedStems"])
             self.assertEqual(result["seconds"], 123.4)
             self.assertEqual(len(result["stems"]), 6)

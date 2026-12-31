@@ -22,7 +22,7 @@ from collections import Counter
 
 MDX_REVISION = "1afae58e3c64ba86c3ec20c44826a142fc889e8f"
 LARS_REVISION = "17d631fd18e77ee2f1d23ee7b3fc0fb46ae629e2"
-PIPELINE_VERSION = 2
+PIPELINE_VERSION = 3
 SR = 44100
 MDX_MIRROR = ("https://huggingface.co/Politrees/UVR_resources/resolve/"
               "83719e1e624d07842f914d856722af6f463e88cb/models/MDX23C/"
@@ -219,10 +219,16 @@ def detect_onsets(audio, sr=SR):
         before = float(np.median(level[max(0, p - 8):max(1, p - 3)]))
         peak_level = float(level[p:min(len(level), p + 7)].max())
         # Spectral fluctuations on a ringing cymbal or sustained leakage are
-        # not new strikes. A playable chart favours clear attacks; very quiet
-        # ghost notes may be lost and must be checked against a reference.
-        if peak_level < max_level * 0.045 or peak_level < max(before * 1.45, 1e-6):
+        # not new strikes. Keep softer attacks while still requiring an
+        # energy rise rather than filling gaps with guessed beat-grid notes.
+        if peak_level < max_level * 0.015 or peak_level < max(before * 1.45, 1e-6):
             continue
+        # A newly admitted soft event still needs transient evidence: a
+        # quiet sustained noise floor switching on is not a drum strike.
+        if peak_level < max_level * 0.045:
+            tail = level[p + 10:min(len(level), p + 28)]
+            if len(tail) and peak_level < float(np.median(tail)) * 1.20:
+                continue
         start = max(0, p * hop - int(0.040 * sr))
         end = min(len(x), p * hop + int(0.040 * sr))
         step = max(1, int(sr * 0.001))
@@ -252,7 +258,7 @@ def detect_onsets(audio, sr=SR):
 
 
 def prune_notes(notes, reference, sr=SR):
-    """Conservative game-chart cleanup, with explicit tradeoffs for soft hits.
+    """Coverage-oriented cleanup, retaining softer attacks and cymbals.
     Confirm audibility in the original drum mixture. Suppress a much weaker
     cymbal prediction near the same attack, while retaining similarly strong
     simultaneous cymbals and never merging kick/snare/tom combinations.
@@ -269,7 +275,7 @@ def prune_notes(notes, reference, sr=SR):
         return []
     energy = np.sqrt(np.mean(x[:count * hop].reshape(count, hop, x.shape[1]) ** 2, axis=(1, 2)))
     scale = max(float(np.percentile(energy, 99)), float(energy.max()) * 0.25)
-    floor = max(1e-5, scale * 0.12)
+    floor = max(1e-5, scale * 0.035)
     audible = []
     for note in notes:
         a = max(0, int((note["time"] - 0.010) * sr / hop))
@@ -288,7 +294,7 @@ def prune_notes(notes, reference, sr=SR):
         group = cymbals[start:end]
         strongest = max(audible[i]["_strength"] for i in group)
         for i in group:
-            if audible[i]["_strength"] < strongest * 0.60:
+            if audible[i]["_strength"] < strongest * 0.25:
                 removed.add(i)
         start = end
     return [n for i, n in enumerate(audible) if i not in removed]
@@ -366,7 +372,7 @@ def analyse(spec):
         if set(old_files) != expected:
             raise RuntimeError("舊分軌不完整")
         seconds = float(previous["seconds"])
-        say("沿用已有分軌，重新偵測清晰鼓點；不重跑模型…")
+        say("沿用已有分軌，重新整理涵蓋優先鼓點；不重跑模型…")
 
         def cached_items():
             for name, file in old_files.items():
@@ -416,7 +422,7 @@ def analyse(spec):
             note.pop("_strength")
             note.pop("_stem")
         notes.sort(key=lambda n: (n["time"], n["lane"]))
-        warnings = ["清晰起音偵測 v2：確認能量起音、過濾弱背景與弱鈸串音；很輕的 ghost notes 或弱同時鈸擊可能漏掉。",
+        warnings = ["涵蓋優先 v3：保留較輕起音與較弱的同時鈸擊；仍可能漏點或混入串音，請配合分軌試聽核對。",
                     "開閉 Hi-hat、高低 Tom 為後處理估算，並非模型直接辨識。"]
         if engine == "larsnet":
             warnings.append("LarsNet 的 Crash／Ride 共用 cymbals 音軌；遊戲軌道以啟發式分配。")
