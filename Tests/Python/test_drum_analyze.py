@@ -28,6 +28,46 @@ class DrumAnalysisTests(unittest.TestCase):
         for index in (1, 3, 4, 5):
             self.assertIn(notes[index], result)  # softer simultaneous cymbals and other families stay
 
+    def test_tiny_tom_and_ride_residuals_are_not_promoted_by_normalization(self):
+        reference = self.pulse()
+        for name, gain in (("toms", 0.005), ("ride", 0.02)):
+            with self.subTest(stem=name):
+                ok, reason, _, _ = drums.event_evidence(reference * gain, reference, 0.5)
+                self.assertFalse(ok)
+                self.assertEqual(reason, "weak-contribution")
+
+    def test_real_tom_and_ride_attacks_are_kept_including_antiphase(self):
+        for anti in (False, True):
+            reference = self.pulse(antiphase=anti)
+            for t in (0.5, 1.5, 2.5):
+                self.assertTrue(drums.event_evidence(reference * 0.5, reference, t)[0])
+
+    def test_reference_windows_handle_attacks_at_recording_boundaries(self):
+        sr = drums.SR
+        for time in (0, 0.001, 0.005, 0.01, 0.999):
+            with self.subTest(time=time):
+                x = np.zeros((sr, 2), np.float32)
+                start = int(time * sr)
+                size = min(sr // 20, len(x) - start)
+                x[start:start + size] = 0.5
+                self.assertTrue(drums.event_evidence(x, x, time)[0])
+
+    def test_tail_fluctuation_needs_a_new_attack_in_the_original_audio(self):
+        reference = self.pulse()
+        ok, reason, _, _ = drums.event_evidence(reference * 0.4, reference, 0.55)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "no-reference-attack")
+
+    def test_quiet_high_band_attack_survives_overlapping_low_band_decay(self):
+        sr = drums.SR
+        t = np.arange(sr * 2) / sr
+        low = (0.8 * np.sin(2 * np.pi * 80 * t) * np.exp(-t * 0.7)).astype(np.float32)
+        high = np.zeros_like(low)
+        start = sr // 2
+        elapsed = np.arange(sr // 8) / sr
+        high[start:start + len(elapsed)] = 0.10 * np.sin(2 * np.pi * 7000 * elapsed) * np.exp(-elapsed * 40)
+        self.assertTrue(drums.event_evidence(high, low + high, 0.5)[0])
+
     def test_ringing_decay_does_not_create_repeated_strikes(self):
         sr = drums.SR
         t = np.arange(sr * 3) / sr
@@ -89,7 +129,7 @@ class DrumAnalysisTests(unittest.TestCase):
             with patch.object(drums, "run_mdx", side_effect=AssertionError("model must not run")):
                 drums.analyse(settings)
             result = json.loads((out / "result.json").read_text())
-            self.assertEqual(result["version"], 3)
+            self.assertEqual(result["version"], 4)
             self.assertTrue(result["reusedStems"])
             self.assertEqual(result["seconds"], 123.4)
             self.assertEqual(len(result["stems"]), 6)
@@ -103,6 +143,40 @@ class DrumAnalysisTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "不能沿用"):
                 drums.analyse(settings)
             self.assertFalse((root / "bad").exists())
+
+    @unittest.skipUnless(importlib.util.find_spec("soundfile"), "needs soundfile")
+    def test_cached_full_pipeline_rejects_faint_tom_ride_without_disabling_classes(self):
+        import soundfile as sf
+        # Two different references exercise real selected classes, rather than
+        # accepting a fix which simply hides all Tom/Ride lanes.
+        for primary in (("kick", "snare"), ("toms", "ride")):
+            with self.subTest(primary=primary), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                source = root / "drums.wav"
+                reference = self.pulse(antiphase=True)
+                sf.write(source, reference, drums.SR, subtype="FLOAT")
+                first = reference.copy(); first[drums.SR:drums.SR * 2] = 0
+                second = reference.copy(); second[:drums.SR] = 0; second[drums.SR * 2:] = 0
+                names = ["kick", "snare", "toms", "hh", "ride", "crash"]
+                old = root / "old"; old.mkdir()
+                for name in names:
+                    samples = reference * 0.005
+                    if name == primary[0]: samples = first
+                    if name == primary[1]: samples = second
+                    sf.write(old / (name + ".wav"), samples, drums.SR, subtype="FLOAT")
+                manifest = dict(version=3, engine="mdx23c", revision=drums.MDX_REVISION,
+                                sourceSHA256=drums.sha256(source), seconds=25.1,
+                                stems=[dict(name=n, file=n + ".wav", noteCount=0) for n in names])
+                (old / "result.json").write_text(json.dumps(manifest))
+                out = root / "new"
+                with patch.object(drums, "run_mdx", side_effect=AssertionError("no new separation")):
+                    drums.analyse(dict(engine="mdx23c", input=str(source), output=str(out),
+                                       home=str(root), sourceSHA256=manifest["sourceSHA256"], reuseDirectory=str(old)))
+                result = json.loads((out / "result.json").read_text())
+                self.assertEqual(len(result["notes"]), 3)
+                self.assertEqual([s["name"] for s in result["stems"] if s["noteCount"]], list(primary))
+                self.assertGreater(result["rejectedCandidates"]["weak-contribution"], 0)
+                self.assertTrue((old / "result.json").exists())
 
     def test_mirror_download_is_verified_and_atomic(self):
         payload = b"test checkpoint bytes, not music"

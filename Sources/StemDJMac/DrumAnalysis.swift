@@ -94,7 +94,7 @@ final class DrumAnalysisWorker: ObservableObject {
 enum DrumAnalyzer {
     static let mdxRevision = "1afae58e3c64ba86c3ec20c44826a142fc889e8f"
     static let larsRevision = "17d631fd18e77ee2f1d23ee7b3fc0fb46ae629e2"
-    static let pipeline = "3"
+    static let pipeline = "4"
     static var home: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("StemDJ/drum-models", isDirectory: true)
@@ -171,7 +171,7 @@ enum DrumAnalyzer {
 
     static func reusableCache(directory: URL, engine: DrumAnalysisEngine, revision: String, hash: String)
         -> (result: DrumAnalysisResult, folder: URL)? {
-        for version in [2, 1] {
+        for version in [3, 2, 1] {
             let folder = directory.appendingPathComponent("drum-game/\(engine.rawValue)-v\(version)-\(revision.prefix(8))-\(hash)")
             guard let data = try? Data(contentsOf: folder.appendingPathComponent("result.json")),
                   let result = try? JSONDecoder().decode(DrumAnalysisResult.self, from: data),
@@ -197,7 +197,7 @@ enum DrumAnalyzer {
     }
 
     static func valid(_ result: DrumAnalysisResult, engine: DrumAnalysisEngine,
-                              revision: String, hash: String, folder: URL, version: Int = 3) -> Bool {
+                              revision: String, hash: String, folder: URL, version: Int = 4) -> Bool {
         let names: Set<String> = engine == .mdx23c ? ["kick", "snare", "toms", "hh", "ride", "crash"] : ["kick", "snare", "toms", "hihat", "cymbals"]
         return result.version == version && result.engine == engine && result.revision == revision && result.sourceSHA256 == hash
             && result.duration.isFinite && result.duration > 0 && result.seconds.isFinite && result.seconds >= 0

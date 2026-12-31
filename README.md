@@ -62,16 +62,17 @@ Opening the game restores valid cached charts without installing or downloading
 anything. MDX weights have a fixed-revision Hugging Face mirror plus the wrapper's
 GitHub release host; both must match the wrapper's recorded SHA-256 before use.
 
-Chart pipeline v3 favours coverage: it retains softer attacks and more soft
-simultaneous cymbal hits than v2. Candidates still need an energy rise, and newly
-admitted soft events need transient evidence rather than sustained background
-noise. Times are refined on a millisecond RMS envelope; notes follow detected
-audio attacks rather than being snapped to a rigid beat grid. More candidates
-can include separation bleed, and this is not an accuracy guarantee. Existing
-v2 or v1 stem audio is reused without running/downloading separation models;
-the newest valid cache is preferred and previous charts remain available on disk.
-Opening the game refreshes the chart if its Python environment is available.
-The original separation time and chart-refresh time are displayed separately.
+Chart pipeline v4 validates every stem candidate against the original drum
+mixture. It rejects residuals below 3.5% of local mixture RMS and requires an
+energy rise in at least one significant frequency band in that mixture. This
+addresses nearly silent Tom/Ride leakage being normalized into full-strength
+notes, and delayed Ride events coming from snare tails. Overlapping attacks in
+different bands can remain; it does not disable any drum class. Very soft masked
+hits can still be rejected, and surviving class labels can still be wrong.
+The relaxed v3 onset thresholds remain for quiet isolated hits. The newest valid
+v3/v2/v1 stem cache is reused to update the chart without rerunning a model;
+previous charts and separation time are preserved. `rejectedCandidates` records
+rejection reasons separately from retained stem-note counts.
 
 ### Model output and limitations
 

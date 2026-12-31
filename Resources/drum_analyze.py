@@ -22,7 +22,7 @@ from collections import Counter
 
 MDX_REVISION = "1afae58e3c64ba86c3ec20c44826a142fc889e8f"
 LARS_REVISION = "17d631fd18e77ee2f1d23ee7b3fc0fb46ae629e2"
-PIPELINE_VERSION = 3
+PIPELINE_VERSION = 4
 SR = 44100
 MDX_MIRROR = ("https://huggingface.co/Politrees/UVR_resources/resolve/"
               "83719e1e624d07842f914d856722af6f463e88cb/models/MDX23C/"
@@ -257,6 +257,50 @@ def detect_onsets(audio, sr=SR):
     return events
 
 
+def event_evidence(stem, reference, time, sr=SR):
+    """Check a candidate against the mixture, not a residual's own maximum.
+    Band-wise attacks permit overlapping families, unlike a whole-mixture
+    amplitude-rise gate. Ratios are diagnostics, not class confidence.
+    """
+    import numpy as np
+    stem = np.asarray(stem, dtype=np.float32)
+    reference = np.asarray(reference, dtype=np.float32)
+    if stem.ndim == 1:
+        stem = stem[:, None]
+    if reference.ndim == 1:
+        reference = reference[:, None]
+    start = max(0, int((time - 0.010) * sr))
+    end = min(len(reference), int((time + 0.050) * sr))
+    source_power = float(np.mean(reference[start:end] ** 2)) if end > start else 0
+    stem_power = float(np.mean(stem[start:end] ** 2)) if end > start else 0
+    contribution = float(np.sqrt(stem_power / max(source_power, 1e-16)))
+    if contribution < 0.035:
+        return False, "weak-contribution", contribution, 0
+
+    size = int(0.032 * sr)
+    window = np.hanning(size).astype(np.float32)
+    frequencies = np.fft.rfftfreq(size, 1 / sr)
+
+    def band_power(position):
+        start = int(position * sr)
+        end = start + size
+        segment = np.zeros((size, reference.shape[1]), dtype=np.float32)
+        first, last = max(0, start), min(len(reference), end)
+        if last > first:
+            segment[first - start:last - start] = reference[first:last]
+        power = np.mean(np.abs(np.fft.rfft(segment * window[:, None], axis=0)) ** 2, axis=1)
+        return np.array([power[(frequencies >= low) & (frequencies < high)].sum()
+                         for low, high in [(20, 180), (180, 1500), (1500, 6000), (6000, sr / 2 + 1)]])
+
+    before = band_power(time - 0.045)
+    after = band_power(time - 0.004)
+    significant = after >= max(float(after.sum()) * 0.01, 1e-12)
+    rise = np.divide(after, np.maximum(before, 1e-12))
+    accepted = bool(np.any(significant & (rise >= 1.35)))
+    reason = "pass" if accepted else "no-reference-attack"
+    return accepted, reason, contribution, float(rise[significant].max(initial=0))
+
+
 def prune_notes(notes, reference, sr=SR):
     """Coverage-oriented cleanup, retaining softer attacks and cymbals.
     Confirm audibility in the original drum mixture. Suppress a much weaker
@@ -372,7 +416,7 @@ def analyse(spec):
         if set(old_files) != expected:
             raise RuntimeError("舊分軌不完整")
         seconds = float(previous["seconds"])
-        say("沿用已有分軌，重新整理涵蓋優先鼓點；不重跑模型…")
+        say("沿用已有分軌，核對起音與串音；不重跑模型…")
 
         def cached_items():
             for name, file in old_files.items():
@@ -393,6 +437,7 @@ def analyse(spec):
     work = Path(tempfile.mkdtemp(prefix=".drum-part-", dir=target.parent))
     try:
         notes, stem_info = [], []
+        rejected = Counter()
         onset_start = time.perf_counter()
         for stem, samples in items:
             say("偵測鼓點：" + stem)
@@ -408,6 +453,10 @@ def analyse(spec):
                 sf.write(work / file, samples, SR, subtype="FLOAT")
             events = detect_onsets(samples)
             for t, velocity in events:
+                accepted, reason, _, _ = event_evidence(samples, audio, t)
+                if not accepted:
+                    rejected[reason] += 1
+                    continue
                 lane, inferred = classify(stem, samples, t)
                 attack = samples[int(t * SR):min(len(samples), int((t + 0.030) * SR))]
                 strength = float(np.sqrt(np.mean(attack * attack))) if len(attack) else 0
@@ -422,7 +471,7 @@ def analyse(spec):
             note.pop("_strength")
             note.pop("_stem")
         notes.sort(key=lambda n: (n["time"], n["lane"]))
-        warnings = ["涵蓋優先 v3：保留較輕起音與較弱的同時鈸擊；仍可能漏點或混入串音，請配合分軌試聽核對。",
+        warnings = ["串音檢查 v4：核對原鼓軌起音與分軌能量，排除微弱殘留及尾音誤點；仍可能漏點或有鼓種誤判。",
                     "開閉 Hi-hat、高低 Tom 為後處理估算，並非模型直接辨識。"]
         if engine == "larsnet":
             warnings.append("LarsNet 的 Crash／Ride 共用 cymbals 音軌；遊戲軌道以啟發式分配。")
@@ -430,7 +479,8 @@ def analyse(spec):
                       revision=MDX_REVISION if engine == "mdx23c" else LARS_REVISION,
                       sourceSHA256=actual_hash, device="cpu", seconds=seconds,
                       onsetSeconds=time.perf_counter() - onset_start, reusedStems=reuse is not None,
-                      duration=len(audio) / SR, notes=notes, stems=stem_info, warnings=warnings)
+                      duration=len(audio) / SR, notes=notes, stems=stem_info, warnings=warnings,
+                      rejectedCandidates=dict(rejected))
         (work / "result.json").write_text(json.dumps(result, ensure_ascii=False, allow_nan=False))
         # Keep model identities for later A/B listening and provenance.
         if reuse is not None and (reuse / "weights.json").is_file():
